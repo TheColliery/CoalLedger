@@ -5,10 +5,17 @@
 // and one redirected to the docs root with the tool's own page dropped. A visitor reads the README before anything else, so its outward links are
 // claims the repository makes. They are checked on every change to a front door and on a weekly clock: a page rots while the README stands still.
 //
-// A FINDING: a final status outside 2xx after at most MAX_HOPS redirects · no answer (a network error, a timeout) · HTTP 429 (reported, never retried)
+// A FINDING: a final status outside 2xx after at most MAX_HOPS redirects · no answer (a network error, a timeout) · HTTP 429 (reported, never retried),
+// each except an image's host trouble (the WARNING below)
 // · a redirect chain whose final path lost the last segment of a link TWO OR MORE segments deep (docs.example/tools/x -> docs.example/, the deep link
 // lost; a one-segment link may land on a site root, the shape of a stable entry link) · a "publishing soon" or "coming soon" note on the line of a link
 // whose page answers.
+// A WARNING, never a finding (main's ruling, orders 27d and 27e): an IMAGE destination (`![alt](url)`) whose host times out, answers a 5xx or answers
+// 429 after the retry. An image says nothing about the repository and only its host's transport can fail, so a slow host must not turn a run red; an
+// image that answers 4xx, or whose host name does not resolve, refuses the connection or shows a bad certificate, is still a finding, and so is every link.
+// A NAMED LIMIT of that rule (27i): "times out" is read from the error's code (TIMEOUT_NAMES). When a host has several addresses and every attempt fails,
+// Node raises an aggregate whose code is its FIRST error's (lib/internal/errors.js, `this.code = errors[0]?.code`), so a slow host on a runner with no
+// route for the first address family can arrive as ENETUNREACH and fail the run as a host that is gone. The engine does not open the aggregate.
 // NOT a finding: a link inside a fenced code block or an inline code span (an example, not a claim) · a mailto:, a relative path, a bare anchor (the
 // room's own link check) · a host on the caller's skip list (a placeholder or a host that refuses robots), whether the link names it or a redirect leads into it · a redirect to a sign-in page whose query
 // names the asked page (GitHub's /login?return_to=<the page>: a wall in front of the page, not a page that is gone).
@@ -34,7 +41,8 @@ export function extractLinks(text, counter) {
     if (fenced) continue;
     const line = raw.replace(/`[^`]*`/g, '`');
     // a markdown link or image destination, an autolink, an HTML href: the three shapes a front door uses
-    for (const url of linkUrls(line, counter)) out.push({ url, line: i + 1, lineText: raw });
+    const images = [];
+    linkUrls(line, counter, images).forEach((url, k) => out.push({ url, line: i + 1, lineText: raw, image: images[k] }));
   }
   return out;
 }
@@ -42,19 +50,28 @@ export function extractLinks(text, counter) {
 const MARKDOWN_DEST = /\]\((https?:\/\/[^\s)>]+)/y;
 const HREF_DEST = /href=["'](https?:\/\/[^"']+)["']/y;
 const isStop = (c) => c === undefined || c === '>' || /\s/.test(c);
+// 27e (the auditor's 27f finding 5): CommonMark reads a character after an ODD run of backslashes as text, so `\![x](u)` is a bang and a link, and
+// `\\![x](u)` is a backslash and an image. The backslash is built from its code point, so no tool on the way can halve it.
+const BACKSLASH = String.fromCharCode(92);
+const escaped = (line, i) => { let n = 0; while (i - 1 - n >= 0 && line[i - 1 - n] === BACKSLASH) n++; return n % 2 === 1; };
 
-/** The URLs of one line's three shapes, read left to right in one pass; a failed autolink run is skipped, because a < inside it stops at the same character. */
-export function linkUrls(line, counter) {
+/** The URLs of one line's three shapes, read left to right in one pass; a failed autolink run is skipped, because a < inside it stops at the same character.
+ * `images`, when given, receives one boolean per URL: true for a markdown IMAGE destination (`![alt](url)`), whose [ follows a ! (27d: a badge wrapped in a
+ * link gives its image first, then the link). */
+export function linkUrls(line, counter, images) {
   const urls = [];
+  const brackets = []; // one entry per open [: does it open an image?
   let skipAutolinkUntil = -1;
   let p = 0;
   while (p < line.length) {
     if (counter) counter.steps++;
     let hit = null;
-    if (line[p] === ']') {
+    if (line[p] === '[') brackets.push(p > 0 && line[p - 1] === '!' && !escaped(line, p - 1));
+    else if (line[p] === ']') {
+      const image = brackets.pop() === true;
       MARKDOWN_DEST.lastIndex = p;
       const m = MARKDOWN_DEST.exec(line);
-      if (m) hit = { url: m[1], end: p + m[0].length };
+      if (m) hit = { url: m[1], end: p + m[0].length, image };
     } else if (line[p] === 'h') {
       HREF_DEST.lastIndex = p;
       const m = HREF_DEST.exec(line);
@@ -69,7 +86,7 @@ export function linkUrls(line, counter) {
         else skipAutolinkUntil = e;
       }
     }
-    if (hit) { urls.push(hit.url); p = hit.end; } else p++;
+    if (hit) { urls.push(hit.url); if (images) images.push(hit.image === true); p = hit.end; } else p++;
   }
   return urls;
 }
@@ -117,6 +134,12 @@ export function judge(link, result) {
   return null;
 }
 
+// 27g (the auditor's LOW 1): a timeout reaches the engine under several names: the abort signal's own (`timeout`), undici's connect, headers and body
+// timeouts (its connect timeout defaults to 10 s, the engine's own figure, so a room that raises FRONT_DOOR_LINKS_TIMEOUT_MS meets it first) and the
+// system's ETIMEDOUT. Each is the one cause the ruling names. EAI_AGAIN (a name that does not resolve right now) is not one of them.
+// 27i (the auditor's 27h LOW): Node's own connect timeout too; when address-family selection has tried every address and holds no error, lib/net.js
+// (v22.x and v24.x) destroys the socket with ERR_SOCKET_CONNECTION_TIMEOUT. The pattern is anchored: a code that only contains a name is no timeout.
+const TIMEOUT_NAMES = /^(timeout|UND_ERR_(CONNECT|HEADERS|BODY)_TIMEOUT|ETIMEDOUT|ERR_SOCKET_CONNECTION_TIMEOUT)$/;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const transient = (r) => r.status === 0 || (r.status >= 500 && r.status < 600);
 
@@ -138,6 +161,11 @@ export function apiRouteOf(url) {
   let u;
   try { u = new URL(url); } catch { return null; }
   if (u.hostname.toLowerCase() !== 'github.com') return null;
+  // T-29sw-1 (28l): an explicit non-default port has no REST twin and its page can never be fetched; the URL parser drops a default port, so port is '' for it
+  // (:443 on https, :80 on http; :80 on https and any port on http but 80 are not). A link with userinfo (https://user@github.com/...) is NOT refused here, and need not
+  // be: the real fetch refuses it before any connection, so with a token the API clears it, which is right for a reader (a browser opens that page); without a token
+  // the same link stays a finding. An inconsistency named, not a dead page hidden.
+  if (u.port !== '') return null;
   const segs = u.pathname.split('/').filter(Boolean);
   if (segs.length && RESERVED_ROUTES.has(segs[0].toLowerCase())) return null;
   if (segs.length === 1 && /^[A-Za-z0-9-]+$/.test(segs[0])) return `/users/${segs[0]}`;
@@ -163,11 +191,16 @@ export async function viaApi(fetchFn, target, token, timeoutMs = DEFAULT_TIMEOUT
 }
 
 /**
- * Check the outward links of named texts. `files` = [{ name, text }]. Returns { findings: [{ file, line, url, message }], links: n } with one fetch per
- * distinct URL per run. `skipHosts` is an array of host names (lower-case) to leave alone, reported as skipped.
+ * Check the outward links of named texts. `files` = [{ name, text }]. Returns { findings: [{ file, line, url, message }], warnings: [same shape], links: n }
+ * with one fetch per distinct URL per run. `skipHosts` is an array of host names (lower-case) to leave alone, reported as skipped.
+ * An IMAGE destination whose host timed out (any name in TIMEOUT_NAMES), answered a 5xx or a 429 after the retry is a WARNING, never a finding (main's
+ * ruling, orders 27d, 27e, 27g); any other no-answer (a name that does not resolve, a refused connection, a bad certificate) is a finding: a badge image says
+ * nothing about the repository (shields.io answers 200 for a repository that does not exist, measured 2026-11-27), so only its transport can fail, and a
+ * slow badge host turned rooms red with nothing broken in them. An image that answers 4xx, and every link, still fail the run.
  */
 export async function checkFiles(files, { fetchFn = globalThis.fetch, timeoutMs = DEFAULT_TIMEOUT_MS, retryMs = DEFAULT_RETRY_MS, maxHops = MAX_HOPS, skipHosts = [], token = '' } = {}) {
   const findings = [];
+  const warnings = [];
   const seen = new Map();
   const skipped = [];
   let links = 0;
@@ -186,8 +219,12 @@ export async function checkFiles(files, { fetchFn = globalThis.fetch, timeoutMs 
       }
       if (result.skippedHost) { skipped.push(link.url); continue; }
       const message = judge(link, result);
-      if (message) findings.push({ file: name, line: link.line, url: link.url, message });
+      if (!message) continue;
+      // 27e (the auditor's 27f finding 1): only a host that times out, answers a 5xx or answers 429 is trouble an image may ride out. A name that does
+      // not resolve, a refused connection or a bad certificate says the host is gone or broken, so the image fails the run like a link.
+      const hostTrouble = (result.status === 0 && TIMEOUT_NAMES.test(result.error)) || (result.status >= 500 && result.status < 600) || result.status === 429;
+      (link.image && hostTrouble ? warnings : findings).push({ file: name, line: link.line, url: link.url, message });
     }
   }
-  return { findings, links, fetched: seen.size, skipped };
+  return { findings, warnings, links, fetched: seen.size, skipped };
 }
