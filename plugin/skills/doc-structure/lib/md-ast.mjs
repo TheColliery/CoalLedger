@@ -166,9 +166,41 @@ export function walk(node, fn, ancestors = []) {
 // ---------------------------------------------------------------------------
 
 const THEMATIC_RE = /^([-_*])[ \t]*(?:\1[ \t]*){2,}$/;
-const ATX_RE = /^(#{1,6})(?:[ \t]+(.*?))??[ \t]*$/;
+// An ATX heading line: one to six '#', then the end of the line, or one or more spaces or tabs and the rest as content.
+// Scanned, not matched: the backtracking match this replaces was quadratic over a long run of spaces. The content may
+// hold no CR, LF, U+2028 or U+2029, because the match it replaces used `.`, which matches none of them.
+function atxOf(rest) {
+  let i = 0;
+  while (i < rest.length && rest.charCodeAt(i) === 35) i++; // '#'
+  if (i < 1 || i > 6) return null;
+  if (i === rest.length) return { hashes: i, content: '' };
+  if (rest.charCodeAt(i) !== 32 && rest.charCodeAt(i) !== 9) return null;
+  let j = i;
+  while (j < rest.length && (rest.charCodeAt(j) === 32 || rest.charCodeAt(j) === 9)) j++;
+  for (let k = j; k < rest.length; k++) {
+    const c = rest.charCodeAt(k);
+    if (c === 10 || c === 13 || c === 0x2028 || c === 0x2029) return null;
+  }
+  return { hashes: i, content: rest.slice(j) };
+}
 const SETEXT_RE = /^(=+|-+)[ \t]*$/;
-const FENCE_OPEN_RE = /^(`{3,}|~{3,})[ \t]*(.*)$/;
+// A fence opener line: a run of three or more backticks or tildes, then the info string after its spaces or tabs. The
+// info may hold no CR, LF, U+2028 or U+2029 (the match this replaces used `.`, which matches none of them). Scanned, not
+// matched: the backtracking match was quadratic over a run followed by an interior CR.
+function fenceOpenOf(rest) {
+  const c0 = rest[0];
+  if (c0 !== '`' && c0 !== '~') return null;
+  let i = 1;
+  while (i < rest.length && rest[i] === c0) i++;
+  if (i < 3) return null;
+  let j = i;
+  while (j < rest.length && (rest.charCodeAt(j) === 32 || rest.charCodeAt(j) === 9)) j++;
+  for (let k = j; k < rest.length; k++) {
+    const c = rest.charCodeAt(k);
+    if (c === 10 || c === 13 || c === 0x2028 || c === 0x2029) return null;
+  }
+  return { char: c0, len: i, info: rest.slice(j) };
+}
 
 const HTML_BLOCK_TAGS = /^<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h1|h2|h3|h4|h5|h6|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \t]|\/?>|$)/i;
 const HTML_TYPE7_RE = /^<\/?[A-Za-z][A-Za-z0-9-]*(?:[ \t]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t]*=[ \t]*(?:[^ \t"'=<>`]+|'[^']*'|"[^"]*"))?)*[ \t]*\/?>[ \t]*$/;
@@ -626,19 +658,29 @@ export function parseMarkdown(src) {
       continue;
     }
 
-    const atx = ATX_RE.exec(rest);
+    const atx = atxOf(rest);
     if (atx) {
       closeLeaf();
-      let content = atx[2] || '';
-      const closing = /[ \t]+#+[ \t]*$/.exec(content);
-      if (closing) content = content.slice(0, closing.index);
+      let content = atx.content;
+      // trailing spaces and tabs go (index loop, not a regex: the match must stay linear on long runs)
+      let end = content.length;
+      while (end > 0 && (content[end - 1] === ' ' || content[end - 1] === '\t')) end--;
+      content = content.slice(0, end);
+      // a closing sequence is a trailing run of '#' preceded by a space or tab; that whitespace goes with it
+      let h = end;
+      while (h > 0 && content[h - 1] === '#') h--;
+      if (h < end && h > 0 && (content[h - 1] === ' ' || content[h - 1] === '\t')) {
+        let w = h;
+        while (w > 0 && (content[w - 1] === ' ' || content[w - 1] === '\t')) w--;
+        content = content.slice(0, w);
+      }
       if (/^#+$/.test(content)) content = '';
       // content offset: after the hashes + following whitespace
-      let cp = s.p + atx[1].length;
+      let cp = s.p + atx.hashes;
       while (cp < text.length && (text[cp] === ' ' || text[cp] === '\t')) cp++;
       appendNode({
         type: 'heading',
-        depth: atx[1].length,
+        depth: atx.hashes,
         children: [],
         _raw: { text: content, segs: [{ v: 0, src: L.start + cp, len: content.length }] },
         position: { start: pt(L.start + s.p), end: pt(L.end) },
@@ -647,15 +689,15 @@ export function parseMarkdown(src) {
       continue;
     }
 
-    const fence = FENCE_OPEN_RE.exec(rest);
-    if (fence && !(fence[1][0] === '`' && fence[2].includes('`'))) {
+    const fence = fenceOpenOf(rest);
+    if (fence && !(fence.char === '`' && fence.info.includes('`'))) {
       closeLeaf();
-      const info = unescapeMd(fence[2].trim());
+      const info = unescapeMd(fence.info.trim());
       const spaceIdx = info.search(/[ \t]/);
       leaf = {
         kind: 'fenced',
-        char: fence[1][0],
-        len: fence[1].length,
+        char: fence.char,
+        len: fence.len,
         indent,
         lang: info ? (spaceIdx === -1 ? info : info.slice(0, spaceIdx)) : null,
         meta: info && spaceIdx !== -1 ? info.slice(spaceIdx + 1).trim() : null,
@@ -774,8 +816,8 @@ export function parseMarkdown(src) {
     if (s.col - col >= 4) return false; // would be code, which cannot interrupt
     const rest = text.slice(s.p);
     if (rest[0] === '>') return true;
-    if (ATX_RE.test(rest)) return true;
-    if (FENCE_OPEN_RE.test(rest)) return true;
+    if (atxOf(rest)) return true;
+    if (fenceOpenOf(rest) !== null) return true;
     if (THEMATIC_RE.test(rest)) return true;
     if (htmlBlockStart(rest, true)) return true;
     const item = matchListItem(text, s.p, s.col);
@@ -899,7 +941,10 @@ function parseInlines(raw, definitions, pt) {
       continue;
     }
     if (c === '\n') {
-      const trimmed = buf.replace(/ +$/, '');
+      // trailing spaces only (not tabs), by an index loop: the regex form rescanned the whole buffer from every start position
+      let trimEnd = buf.length;
+      while (trimEnd > 0 && buf.charCodeAt(trimEnd - 1) === 32) trimEnd--;
+      const trimmed = trimEnd === buf.length ? buf : buf.slice(0, trimEnd);
       if (buf.length - trimmed.length >= 2) {
         buf = trimmed;
         flush(i);

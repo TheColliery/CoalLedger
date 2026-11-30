@@ -7,12 +7,12 @@
 export const ROOM_GIT_ENV_PINS = [
   {
     rel: 'scripts/lib/git-env.test.mjs',
-    blob: '1deb23098a7905c64451c4bcb9c909b2c321742f',
+    blob: '4aede6cb91de2ba264252645f1cfa2048135c5fc',
     why: 'the hazard proof: three spawns (the fixture half, the bare-flip capability probe and the victim half) feed a deliberately poisoned, unguarded GIT_DIR to reproduce the real incident (CWK-133); the census refuses all three (lines 99, 120, 144), which is the point of the test',
   },
   {
     rel: 'scripts/secret-gate.mjs',
-    blob: '856956a1cca6f716e5507f6c23ac90ed34cbbe5f',
-    why: 'the canon secret gate, byte equal to the .github canon: it keeps GIT_INDEX_FILE and GIT_CEILING_DIRECTORIES by design (commit mode reads the commit\'s own index, which a hook names through that variable), so its gitEnv() copies process.env minus the other GIT_ names; the census refuses its two spawns (lines 57 and 60) and the canon pins the same blob',
+    blob: '8a10f8625de40e967a7131d0e4697b36684a69a2',
+    why: 'the canon secret gate, byte equal to the .github canon at 1a5a941: it keeps GIT_INDEX_FILE and GIT_CEILING_DIRECTORIES by design (commit mode reads the commit\'s own index, which a hook names through that variable), so its gitEnv() copies process.env minus the other GIT_ names; the census refuses its one execFileSync (line 78, gitIn) and the canon ships the same blob',
   },
 ];

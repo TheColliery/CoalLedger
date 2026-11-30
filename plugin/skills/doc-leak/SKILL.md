@@ -2,6 +2,8 @@
 name: doc-leak
 description: >-
   Docs-health audience-safety scan—PROSE-level sensitive content in a doc meant to be public: internal URLs/hostnames/paths, personal data (names, emails, phone numbers in examples or logs), unpublished plans or roadmaps, private figures (pricing, customers), anything whose audience boundary the doc crosses. Catches LEAKED docs. Explicitly NOT a secret scanner: token-shaped secrets (API keys, passwords, private keys) are gitleaks' job—this canary hunts the sensitive PROSE that token scanners and gitignore both miss. Triggers on: "/doc-leak", "doc-leak", "is this safe to publish", "leak check", "anything private in this doc". Semantic, conservative by design: EVERY finding is SUSPECTED—public-vs-private is the human's judgment, never the tool's. Config-gated via `docLeak` (`.coalledger.json`, global + project merge; default on; a private-only project turns it off).
+metadata:
+  author: HetCreep <info@thecolliery.org>
 ---
 
 # Doc-Leak
@@ -39,7 +41,7 @@ Whether the doc's CLAIMS are right is doc-grounding; this canary only asks "shou
 | class | step it powers | grant | on denial |
 |---|---|---|---|
 | read | scan prose against the audience-boundary table | `Read`·`Grep`·`Glob` | refuse that file, report it unscanned—never a false clean bill |
-| write | Propose redactions (approved per item) | `Write`·`Edit` (·`Bash`—checkpoint via git stash/commit) | report + courier the intended change to the dispatcher; never claim applied—a "redacted" that was never written is a shipped secret |
+| write | Propose redactions (approved per item) | `Write`·`Edit` (·`Bash`—checkpoint by copying the file aside) | report + courier the intended change to the dispatcher; never claim applied—a "redacted" that was never written is a shipped secret |
 
 A denial reaches the WORKER as a visible message and propagates NO further—not to the dispatcher, not as a catchable condition. Every row above states a branch or an explicit death; a step that dies says so in the output. Never report a denied step as done, skipped, or clean.
 
@@ -53,7 +55,7 @@ All findings SUSPECTED. Redact within the report itself—a leak report must not
 ## Fix mode (choice-gated)
 After any report in an interactive session you **MUST** present this menu via your question tool (skip only when findings are zero or no user is present). NEVER auto-fix a live doc—every redaction is a content decision.
 
-- **Propose redactions:** show each finding with a proposed replacement (placeholder, generalization, or removal); the user approves per item; apply with a checkpoint first (git stash/commit in a git repo; else copy the file aside—never assume git exists).
+- **Propose redactions:** show each finding with a proposed replacement (placeholder, generalization, or removal); the user approves per item; apply with a checkpoint first (copy the file aside to the OS temp folder, never inside the repository—never git stash or git commit, which take the user's unrelated changes too; that copy holds the text being redacted, so it must never sit in the working tree; restore from it on revert, and remove it once the approved redactions are applied or declined).
 - **Let me pick:** list findings; the user selects.
 - **Report only:** exit unchanged.
 

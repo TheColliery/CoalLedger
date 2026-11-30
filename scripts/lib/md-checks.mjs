@@ -95,7 +95,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseMarkdown, walk, textContent, makeSlugger, githubSlug } from './md-ast.mjs';
-import { readRepoFileBounded, repoEntryKind, MAX_DOC_BYTES as IO_CEILING_BYTES } from './repo-fs.mjs';
+import { readRepoFileBounded, repoEntryKind, docReadRoot, readRunList, runListLine, listPathCli, MAX_DOC_BYTES as IO_CEILING_BYTES } from './repo-fs.mjs';
 
 const SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 // A real anchor id/name only — the negative lookbehind for a word-char or hyphen
@@ -137,7 +137,13 @@ export function collectAnchors(root) {
 // Core entry: check ONE document. opts:
 //   filePath   absolute or cwd-relative path of the doc (enables relative-file
 //              and cross-file-anchor checks; omit for pure in-memory checks)
-//   fileExists / readFile   injectable fs (hermetic tests); default real fs
+//   root       29ph/T-107: the run's root. A cross-file target is read and its existence
+//              checked ONLY under this root (repoEntryKind / readRepoFileBounded). A target
+//              outside the root, or reached through a link, is NOT CHECKED: silent, as the
+//              site-root-relative targets are. With no root a cross-file target is not read
+//              at all (fail closed); the CLI always passes its base.
+//   fileExists / readFile   injectable fs (hermetic tests); when given, they replace the
+//              root-bound default for existence and for the read
 // A structural health scan never needs to parse a megabyte-scale doc. The parser's
 // super-linear paths are fixed at the algorithm level (linear emphasis processing +
 // bounded inline-dest/backtick scans in md-ast.mjs); this cap is the BACKSTOP that
@@ -177,7 +183,7 @@ const MAX_DOC_BYTES = 512 * 1024; // 512 KB
 // crosses the cap — the pathological case (huge N) is now the FASTEST
 // case, not the slowest.
 //
-// Known limit (honest ceiling, findings-back LOW-1): FENCE_OPEN_RE is
+// Known limit (honest ceiling, findings-back LOW-1): fenceLineOf is
 // start-anchored, so a fence nested INSIDE a container (e.g. a fenced block
 // opened after a leading `> `) is never tracked as a fence — its contents
 // still get scanned as container markers. A container-nested fence holding
@@ -190,19 +196,64 @@ const MAX_DOC_BYTES = 512 * 1024; // 512 KB
 // needs real container-state tracking pre-parse, which is the parser's own
 // job and defeats the point of a cheap O(lines) scan.
 const MAX_CONTAINER_DEPTH = 200; // defensible per-doc: a real 12-level email-quote thread scans 0 findings in 0ms; 200 is ~17x that headroom, and the crash floor this guard backstops sits far higher (~4,000-5,000 markers) — the number is chosen for realistic-document headroom, not to chase either floor (see the try/catch backstop below for the crash axis; this guard's own job is the CPU-time axis, whose floor is materially LOWER — measured live: 278ms already at 3,000 markers on the pre-fix bypass path)
-const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})/;
+// A fence line (opener or closer): at most three SPACES of indent (a tab is at least four columns, so a tab-led line is
+// indented code), then a run of one fence character of three or more, then the rest of the line as `info`. Scanned, not
+// matched, so the run is read once. The parser's `.` matches no CR and no U+2028/U+2029, so a line whose `info` holds one
+// is not a fence line at all: the guard does the same, or it would hide container markers the parser still sees.
+// True when the text holds a CR, U+2028 or U+2029: the characters the parser's `.` never matches.
+function hasLineBreakChar(text) {
+  for (let k = 0; k < text.length; k++) {
+    const c = text.charCodeAt(k);
+    if (c === 13 || c === 0x2028 || c === 0x2029) return true;
+  }
+  return false;
+}
+function fenceLineOf(line) {
+  let i = 0;
+  while (i < 3 && line.charCodeAt(i) === 32) i++;
+  const ch = line[i];
+  if (ch !== '`' && ch !== '~') return null;
+  let j = i;
+  while (line[j] === ch) j++;
+  if (j - i < 3) return null;
+  const info = line.slice(j);
+  if (hasLineBreakChar(info)) return null;
+  return { ch, len: j - i, info };
+}
 const CONTAINER_OPENER_RE = /[ \t]{0,3}(?:>[ \t]?|[-+*][ \t]|[0-9]{1,9}[.)][ \t])/y; // sticky — advances lastIndex on match, never zero-length
+// A list marker: up to three spaces, then a bullet or a number and its delimiter, then a space, a tab or the end of the line.
+const LIST_MARKER_RE = /^[ \t]{0,3}(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$)/;
+// The guard's rule for a fence region (M2, class L): a region is code, and its markers are skipped, only when the parser
+// cannot put it inside a container. A column-0 opener is never inside a list item (a fence cannot be lazy, and a list item's
+// content is indented). An opener indented one to three spaces is code only before any list marker has been seen: after one,
+// it may sit inside a list item, which the guard cannot place, so its markers are counted (fail toward counting).
 function maxContainerDepth(src) {
   let max = 0;
-  let fenceChar = null;
+  let fenceChar = null; // a region treated as code: its markers are skipped
   let fenceLen = 0;
-  for (const line of src.split('\n')) {
-    const fm = FENCE_OPEN_RE.exec(line);
+  let countFence = null; // a region not placed, so its markers are counted; its closer is still recorded, so nothing after it is misread as an opener
+  let listSeen = false;
+  for (const raw of src.split('\n')) {
+    // The parser's splitLines strips one trailing CR per line (md-ast.mjs), so the guard reads a CRLF opener the same way: fenceLineOf refuses an info string with a CR.
+    const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+    const fl = fenceLineOf(line);
     if (fenceChar) {
-      if (fm && fm[1][0] === fenceChar && fm[1].length >= fenceLen) { fenceChar = null; fenceLen = 0; }
+      // The parser closes a fence only on a run of its character, at least as long as the opener's, then nothing but spaces or tabs.
+      if (fl && fl.ch === fenceChar && fl.len >= fenceLen && /^[ \t]*$/.test(fl.info)) { fenceChar = null; fenceLen = 0; }
       continue; // inside a fence: `>` etc. here is literal code text, never a container marker
     }
-    if (fm) { fenceChar = fm[1][0]; fenceLen = fm[1].length; continue; } // opening fence line itself isn't scanned either
+    if (countFence) {
+      // Only an indented closer ends a counted region. A column-0 fence-like line may be the parser's new opener or its closer,
+      // so it neither ends the region nor opens a skipped one: counting it is the safe side (class L).
+      if (line[0] === ' ' && fl && fl.ch === countFence.ch && fl.len >= countFence.len && /^[ \t]*$/.test(fl.info)) countFence = null;
+    } else {
+      // A backtick opener whose info string holds a backtick is not a fence (the parser's own rule): its line is counted like any other.
+      const isFenceOpener = fl && !(fl.ch === '`' && fl.info.includes('`'));
+      if (isFenceOpener) {
+        if (line[0] !== ' ' || !listSeen) { fenceChar = fl.ch; fenceLen = fl.len; continue; } // opening fence line itself isn't scanned either
+        countFence = { ch: fl.ch, len: fl.len }; // indented under a possible list item: counted, not skipped
+      }
+    }
     CONTAINER_OPENER_RE.lastIndex = 0;
     let depth = 0;
     while (CONTAINER_OPENER_RE.test(line)) {
@@ -210,24 +261,49 @@ function maxContainerDepth(src) {
       if (depth > MAX_CONTAINER_DEPTH) return depth; // short-circuit: no need to keep counting once over cap
     }
     if (depth > max) max = depth;
+    if (LIST_MARKER_RE.test(line)) listSeen = true;
   }
   return max;
 }
 
+// The decoded target leaves the document's tree: drive-absolute or drive-relative (C:x), rooted (\x, /x), UNC or
+// network (\\server, //server), and the \\?\ and \\.\ device forms. path.win32 covers the rooted and UNC cases on any host.
+function isNonRelativeTarget(rel) {
+  return path.win32.isAbsolute(rel) || path.posix.isAbsolute(rel) || /^[A-Za-z]:/.test(rel)
+    || rel.startsWith('\\\\?\\') || rel.startsWith('\\\\.\\');
+}
+
+// 29pl bounce 1 (T-107), simplified by 29po bounce 2: the existence answer for a path under a run's root. repoEntryKind (the
+// shared reader) answers 'missing' only for an absent path inside the root whose nearest existing folder below the root is a
+// plain folder; an outside path, or one below a link, answers 'other'. Those become 'unchecked': no finding, never read.
+// Returns 'file' | 'dir' | 'missing' | 'unchecked'.
+function rootedTargetState(abs, runRoot) {
+  const kind = repoEntryKind(abs, runRoot);
+  if (kind === 'other') return 'unchecked'; // outside the root, through a link, or not a plain file or folder
+  return kind; // 'file' | 'dir' | 'missing'; 29po: 'missing' is answered only inside the root, by repoEntryKind itself
+}
+
 export function checkDocument(src, opts = {}) {
   const filePath = opts.filePath ? path.resolve(opts.filePath) : null;
-  const fileExists = opts.fileExists || ((p) => { try { return fs.existsSync(p); } catch { return false; } });
-  // CWK-137: a cross-file anchor target (anchorsOf below) is a REPO-DERIVED path --
-  // a link inside the doc being scanned, which may name a file this engine never
-  // chose. root=null (no containment check: the target is deliberately outside the
-  // doc's own tree sometimes, e.g. a monorepo cross-link) but still kind-gated
-  // (refuses a FIFO/device/socket before ever opening) and bounded at this file's
-  // own MAX_DOC_BYTES, never the raw fs.readFileSync this used to be.
+  // 29ph (T-107): the cross-file anchor target (anchorsOf below) is a REPO-DERIVED path, a link inside the doc
+  // being scanned, which may name a file outside the run. It is read and its existence checked only under the
+  // run's root: repoEntryKind and readRepoFileBounded both refuse a target outside the root or reached through a
+  // link, and a refused target is NOT CHECKED. Without a root nothing is read (fail closed); an injected
+  // fileExists/readFile replaces the default for a hermetic test. Still kind-gated and bounded at MAX_DOC_BYTES.
+  const runRoot = opts.root ?? null; // not `root`: that name is the parsed AST below
   const readFile = opts.readFile || ((p) => {
-    const text = readRepoFileBounded(p, null, MAX_DOC_BYTES);
-    if (text === null) throw new Error(`unreadable or over MAX_DOC_BYTES: ${p}`); // caught by anchorsOf's own try/catch -> set=null, same as today's unreadable-target handling
+    if (runRoot == null) throw new Error(`no root: cross-file target not read: ${p}`); // caught by anchorsOf's own try/catch -> set=null
+    const text = readRepoFileBounded(p, runRoot, MAX_DOC_BYTES);
+    if (text === null) throw new Error(`unreadable, outside the root, or over MAX_DOC_BYTES: ${p}`); // caught by anchorsOf's own try/catch -> set=null
     return text;
   });
+  // The existence state of a cross-file target: 'missing' gives file-missing; 'unchecked' (outside the root, through a
+  // link, not a plain file or folder, or no root at all) gives nothing and is never read; 'file' and 'dir' exist.
+  function targetState(abs) {
+    if (opts.fileExists) return opts.fileExists(abs) ? 'file' : 'missing';
+    if (runRoot == null) return 'unchecked';
+    return rootedTargetState(abs, runRoot);
+  }
   if (typeof src === 'string' && src.length > MAX_DOC_BYTES) {
     return [{ check: 'doc-too-large', line: 1, column: 1, message: `document is ${(src.length / 1048576).toFixed(1)} MB (> ${MAX_DOC_BYTES / 1048576} MB) — too large for a structural scan; split it into smaller docs` }];
   }
@@ -397,9 +473,13 @@ export function checkDocument(src, opts = {}) {
     const qIdx = rel.indexOf('?');
     if (qIdx !== -1) rel = rel.slice(0, qIdx);
     rel = safeDecode(rel);
+    // a target that decodes to an absolute, network or device path is not resolved; only relative targets inside the document's tree are checked
+    if (isNonRelativeTarget(rel)) return;
     if (!rel) { if (frag != null) checkAnchor(node, frag, anchors, ''); return; } // "#... " handled; "?x#y" self
     const abs = path.resolve(path.dirname(filePath), rel);
-    if (!fileExists(abs)) {
+    const state = targetState(abs);
+    if (state === 'unchecked') return; // 29ph: a target outside the root or through a link is a named limit, never a finding and never read
+    if (state === 'missing') {
       add('file-missing', node, `relative target '${rel}' not found (resolved: ${abs})`);
       return;
     }
@@ -493,31 +573,48 @@ function isMainModule(url) {
   }
 }
 
-if (isMainModule(import.meta.url)) {
+function readListOrReport() {
+  try { return readRunList(); } catch (e) { console.error(e.message); process.exitCode = 2; return null; }
+}
+
+if (isMainModule(import.meta.url) && !listPathCli()) {
   const args = process.argv.slice(2);
   const json = args.includes('--json');
-  const files = args.filter((a) => a !== '--json');
-  if (!files.length) {
-    console.error('usage: node md-checks.mjs [--json] <file.md> [more.md ...]');
+  const listed = args.includes('--list');
+  const rootArg = args.find((a) => a.startsWith('--root='));
+  const runList = listed ? readListOrReport() : null;
+  const root = listed ? runList?.root : (rootArg ? rootArg.slice('--root='.length) : undefined);
+  const files = listed ? (runList?.docs ?? []) : args.filter((a) => a !== '--json' && !a.startsWith('--root='));
+  if (listed && rootArg) {
+    console.error('usage: --list and --root=<dir> are two ways to give the root; use one');
+    process.exitCode = 2;
+  } else if (!files.length && !(listed && runList === null)) {
+    console.error('usage: node md-checks.mjs [--json] [--list | --root=<dir> <file.md> [more.md ...]]');
     process.exitCode = 1;
   }
+  // Under --json, stdout is the array alone; the run list line is a diagnostic, so it goes to stderr.
+  if (listed && runList) (json ? console.error : console.log)(runListLine(runList));
   const out = [];
   let total = 0;
   for (const f of files) {
     let src;
+    // T-17: a doc named on the command line may sit in a cloned repository. It is read kind-gated (a FIFO or
+    // device is refused before it is opened), bounded at the I/O ceiling (4 MB) rather than this file's own 512 KB
+    // MAX_DOC_BYTES (a real over-512 KB doc still reaches checkDocument and comes back as a `doc-too-large`
+    // finding), and under a literal root (repo-fs.mjs docReadRoot): a link at a folder between that root and the file,
+    // a file link that leaves its own folder, or a file outside the root is refused; a file link that stays inside its
+    // own folder is read. --root is the project folder; without it the filesystem root of the path is the root.
+    // 29ph: the same base is the root every cross-file anchor target is checked under (checkDocument's opts.root below).
+    const base = docReadRoot(f, root);
     try {
-      // CWK-137: a FIFO/device/escaping-symlink named on the command line used to be
-      // opened unconditionally by a plain fs.readFileSync -- this room's own PRODUCT
-      // is pointing it at a cloned, possibly-hostile repo's docs. Bounded at the IO
-      // ceiling (4 MB), not at this file's own 512 KB parser-safety MAX_DOC_BYTES: a
-      // realistic over-512KB doc must still reach checkDocument's own size check below
-      // and come back as a graceful `doc-too-large` FINDING, exactly as before this
-      // fix -- only a kind mismatch (FIFO/device/escaping link) or an astronomically
-      // large file (> 4 MB, never a real doc) is refused at the READ layer.
-      src = readRepoFileBounded(f, null, IO_CEILING_BYTES);
+      // 29pl bounce 1: a named doc gets the same existence answer as a cross-file target. Only a path inside the root can
+      // answer ENOENT; an outside path, or one reached through a link, gets the one generic refusal, present or absent.
+      const state = rootedTargetState(path.resolve(f), base);
+      src = state === 'unchecked' ? null : readRepoFileBounded(f, base, IO_CEILING_BYTES);
       if (src === null) {
-        const kind = repoEntryKind(f, null);
-        throw new Error(kind === 'missing' ? 'ENOENT: no such file' : `refused -- not a plain file reachable at this path (kind: ${kind}), or over the ${IO_CEILING_BYTES / 1048576} MB I/O ceiling`);
+        throw state === 'missing'
+          ? new Error(`ENOENT: no such file, open '${f}'`)
+          : new Error(`refused: '${f}' is not a plain file reached from the run root through real folders only, or it is over the ${IO_CEILING_BYTES / 1048576} MB I/O ceiling`);
       }
     } catch (e) {
       console.error(`FAIL ${f}: ${e.message}`);
@@ -526,7 +623,7 @@ if (isMainModule(import.meta.url)) {
     }
     let findings;
     try {
-      findings = checkDocument(src, { filePath: f });
+      findings = checkDocument(src, { filePath: f, root: base }); // 29ph: the cross-file reach is the run's root (docReadRoot), never unbounded
     } catch (e) {
       // Backstop of the backstop: checkDocument itself should never throw
       // (both guards above degrade to a finding), but the batch must not

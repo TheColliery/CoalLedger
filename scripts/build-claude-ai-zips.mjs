@@ -13,10 +13,16 @@
 // not recognized as a skill) and checks every archive's layout before upload.
 // Canonical exemplar: CoalMine (board #40).
 //
-// NAMED DIVERGENCE from the canon blob 6293443 (ONE FLOCK ONE COLOR, R14): this room keeps
-// three fixes the canon copy lacks -- the block-scalar blank-line scan (CWK-120 row 9), the
-// empty plugin/skills guard (CWK-120 row 2) and the realpath main-module guard (r33/r34
-// INSPECT). Everything else, header included, is the canon text.
+// THE ENTRY GUARD (2026-11-12a, CoalLedger's r33/r34 INSPECT fixes, taken into the canon): the build runs only as the entry point, never on import, which would run it against the importer's
+// cwd and set the importer's own exit code (LOW-3). The compare is on REAL paths (MED-3): import.meta.url is the loader's realpath of the entry while process.argv[1] is only path.resolve'd,
+// so a lexical compare through a junction or a symlinked folder never matches and the guard fails OPEN (the script silently does nothing). Both sides go through fs.realpathSync.native
+// (never the plain call, which does not expand a Windows 8.3 short name); where either cannot be resolved the PLAIN resolved paths are compared, the house entry guard (release-notes.mjs).
+// CoalLedger's own copy failed CLOSED there (an unresolvable path read as not the entry); the canon compares plain paths instead, so a build of an entry whose real path cannot be read still runs.
+//
+// REPRODUCIBLE, AND REFUSING WHAT IT CANNOT PACKAGE (09g, CoalMine issue 42 M1-M3). A junction or symlink directly under plugin/skills is refused by name too (29e (a)). A symlink or any entry that is neither a regular file nor a folder is REFUSED, never
+// followed (copyFileSync would read the link's target into a public asset); an entry whose name starts with a dot is not staged at any depth (a nested .DS_Store); a name with a
+// control character is refused. When SOURCE_DATE_EPOCH is set (whole seconds, 1980 or later: the reproducible-builds variable, which the workflow sets to the tag commit's time) every
+// staged file and folder gets that mtime, because zip stores mtimes and a time of the build would make every rebuild a different archive. The zip step then zips a sorted list.
 //
 // Entry-point imports node builtins only at the top level (node/runtime.md
 // §1) — local libs are dynamic, inside main().
@@ -29,14 +35,39 @@ const repo = path.resolve(scriptDir, '..');
 const pluginSkills = path.join(repo, 'plugin', 'skills');
 const outDir = path.join(repo, 'dist-claude-ai');
 
+const hasControlChar = (name) => [...name].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127);
+const byCodeUnit = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+
 function copyDirRecursive(src, dest) {
   fs.mkdirSync(dest, { recursive: true });
-  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+  for (const entry of fs.readdirSync(src, { withFileTypes: true }).sort(byCodeUnit)) {
+    if (entry.name.startsWith('.')) continue; // a dotfile or dot-folder is not packaged, at any depth
     const s = path.join(src, entry.name);
     const d = path.join(dest, entry.name);
-    if (entry.isDirectory()) copyDirRecursive(s, d);
+    if (hasControlChar(entry.name)) throw new Error(`${JSON.stringify(entry.name)} has a control character in its name`);
+    const st = fs.lstatSync(s); // lstat: a symlink or junction is seen as itself, never followed
+    if (st.isSymbolicLink() || !(st.isDirectory() || st.isFile())) throw new Error(`${s} is neither a regular file nor a folder (a symlink or special file is refused, not followed)`);
+    if (st.isDirectory()) copyDirRecursive(s, d);
     else fs.copyFileSync(s, d);
   }
+}
+
+// every file and folder under dir gets the same mtime (children first, then the folder), so the archive does not depend on when it was built
+function stampTree(dir, seconds) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, entry.name);
+    if (entry.isDirectory()) stampTree(p, seconds);
+    else fs.utimesSync(p, seconds, seconds);
+  }
+  fs.utimesSync(dir, seconds, seconds);
+}
+
+// null when SOURCE_DATE_EPOCH is unset; the seconds when it is a whole number of 1980 or later (zip cannot store an earlier time); else a refusal
+function sourceDateEpoch(env) {
+  const raw = env.SOURCE_DATE_EPOCH;
+  if (raw === undefined) return null; // set but empty (a failed git log in the workflow) is a refusal below, never a silent non-reproducible build
+  if (!/^\d{1,12}$/.test(raw) || Number(raw) < 315532800) throw new Error(`SOURCE_DATE_EPOCH must be whole seconds, 1980-01-01 or later (got ${JSON.stringify(raw)})`);
+  return Number(raw);
 }
 
 // Replace the frontmatter `description:` field (bare/quoted single-line, or
@@ -52,18 +83,9 @@ function replaceDescriptionField(text, newValue) {
   let end = i + 1;
   const v = lines[i].slice('description:'.length).trim();
   if (/^[>|][-+]?$/.test(v)) {
-    // CWK-120 row 9's class, SECOND site (the claim named `desc-cap.mjs:29`;
-    // this scan is the same shape and its miss is worse): an internal BLANK line
-    // used to end the block scalar, so a rewrite would have replaced only the
-    // HEAD of the description and left the orphaned tail lines standing in the
-    // frontmatter of a SHIPPED SKILL.md. Carry blank lines through, end at the
-    // last real continuation line (so trailing blanks are preserved, not eaten),
-    // and stop at the next top-level field.
-    let j = i + 1;
-    while (j < lines.length && (/^\s*$/.test(lines[j]) || /^\s/.test(lines[j]))) {
-      if (/\S/.test(lines[j])) end = j + 1;
-      j++;
-    }
+    // A blank line inside a block scalar does not end it (CoalLedger T-43): the scan carries blanks through, ends after the last indented line,
+    // and stops at the next top-level field, so no tail of the old description is left in the frontmatter of a shipped SKILL.md.
+    for (let j = i + 1; j < lines.length && /^(\s|$)/.test(lines[j]); j++) if (/\S/.test(lines[j])) end = j + 1;
   }
   const escaped = newValue.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
   const newLines = [...lines.slice(0, i), `description: "${escaped}"`, ...lines.slice(end)];
@@ -80,21 +102,37 @@ async function main() {
     return;
   }
 
+  let epoch;
+  try { epoch = sourceDateEpoch(process.env); } catch (e) {
+    console.error(`FAIL: ${e.message}`);
+    process.exitCode = 1;
+    return;
+  }
   fs.rmSync(outDir, { recursive: true, force: true });
-  const skills = fs.readdirSync(pluginSkills, { withFileTypes: true }).filter((e) => e.isDirectory());
-  // CWK-120 row 2 (CodeRabbit, this line): the guard above covers plugin/skills
-  // ABSENT; an EMPTY plugin/skills fell straight through — the loop never ran,
-  // `failed` stayed 0, and the script exited 0 printing `Done: 0/0 skill(s)
-  // staged`. The claude-ai-zips workflow would then attach ZERO assets to a
-  // Release and report success: a failure reported as a clean bill, which is the
-  // class this room has already paid for in its own link-check gate (CWK-092).
+  // Each entry of plugin/skills is read by lstat, never by its Dirent alone: a junction reads as a link, so a filter on isDirectory() drops it with exit 0.
+  // A dot name is not a skill: it is not staged, and the run names it on a `skipped <name>` line; a plain file is not a skill; a folder is one; a symlink,
+  // junction or special entry is refused by name below, never skipped and never followed.
+  const skills = [];
+  for (const entry of fs.readdirSync(pluginSkills, { withFileTypes: true }).sort(byCodeUnit)) {
+    if (entry.name.startsWith('.')) { console.log(`skipped ${entry.name}`); continue; } // named, never silent: a dot folder is not a skill
+    const st = fs.lstatSync(path.join(pluginSkills, entry.name));
+    if (st.isDirectory()) skills.push({ name: entry.name, refused: false });
+    else if (st.isSymbolicLink() || !st.isFile()) skills.push({ name: entry.name, refused: true });
+  }
+  // An EMPTY plugin/skills is a failure too (CoalLedger T-43): the loop below would never run and the workflow would attach no asset, reported as a success.
   if (skills.length === 0) {
-    console.error(`FAIL: ${pluginSkills} holds no skill directories — nothing to stage; run node scripts/build-plugin.mjs first.`);
+    console.error(`FAIL: ${pluginSkills} holds no skill directories -- nothing to stage; run node scripts/build-plugin.mjs first.`);
     process.exitCode = 1;
     return;
   }
   let failed = 0;
   for (const skill of skills) {
+    if (skill.refused) {
+      console.error(`FAIL ${skill.name}: is neither a regular file nor a folder (a symlink or junction is refused, not followed or skipped)`);
+      failed++;
+      process.exitCode = 1;
+      continue;
+    }
     try {
       const srcDir = path.join(pluginSkills, skill.name);
       const destDir = path.join(outDir, skill.name);
@@ -105,6 +143,7 @@ async function main() {
       if (description == null) throw new Error('no description field found');
       const trimmed = trimDescription(description, CLAUDE_AI_DESC_CAP);
       fs.writeFileSync(skillMdPath, replaceDescriptionField(text, trimmed), 'utf8');
+      if (epoch !== null) stampTree(destDir, epoch);
       console.log(`staged ${skill.name} (description ${description.length} -> ${trimmed.length} chars)`);
     } catch (e) {
       console.error(`FAIL ${skill.name}: ${e.message}`);
@@ -115,34 +154,30 @@ async function main() {
   console.log(`Done: ${skills.length - failed}/${skills.length} skill(s) staged into ${outDir}, ${failed} failed`);
 }
 
-// LOW-3 (r33 INSPECT): a bare `main().catch(...)` here means IMPORTING this
-// module (rather than spawning it) runs the build against whatever cwd/argv
-// the importer happens to carry, silently setting the IMPORTER's own
-// process.exitCode.
-//
-// MED-3 (r34 INSPECT): the original guard here compared import.meta.url
-// against pathToFileURL(process.argv[1]) -- a LEXICAL compare, since
-// import.meta.url is the loader's REALPATH of the entry while argv[1] is
-// only path.resolve'd. Through a junction or a symlinked ~/.claude the two
-// never matched and the guard FAILED OPEN. This room paid for the identical
-// lexical-vs-realpath defect at CWK-078.
-// fs.realpathSync.native on BOTH sides (.native, never plain -- plain does
-// not expand a Windows 8.3 short name, AGENTS.md Hard-won lessons); an
-// unresolvable path fails CLOSED (treated as NOT the entry) inside a
-// try/catch that never throws past it -- an importer must still see its own
-// exit code untouched (LOW-3). Duplicated per file, not shared: three of
-// this room's six guarded scripts ship standalone into a copied skill
-// folder with no scripts/lib sibling, so a shared helper would break the
-// self-contained-engine property -- kept identical across all six rather
-// than splitting the idiom three-and-three.
-function isMainModule(url) {
-  if (!process.argv[1]) return false;
+// dev:ino of what a path names, or null where the volume gives none (stat fails, or answers ino 0: a zero id would make any two files one)
+function fileIdentity(p) {
   try {
-    return fs.realpathSync.native(fileURLToPath(url)) === fs.realpathSync.native(process.argv[1]);
+    const s = fs.statSync(p, { bigint: true });
+    return s.ino === 0n ? null : `${s.dev}:${s.ino}`;
   } catch {
-    return false;
+    return null;
   }
 }
+
+function isMainModule(url) {
+  if (!process.argv[1]) return false;
+  const self = fileURLToPath(url);
+  try {
+    return fs.realpathSync.native(self) === fs.realpathSync.native(process.argv[1]);
+  } catch {
+    // the real path cannot be resolved: compare file identity (stat follows a link, so a symlinked temp folder still matches); where stat gives no identity (it fails, or a volume answers ino 0) the
+    // plain paths are the last resort
+    const a = fileIdentity(self);
+    const b = fileIdentity(process.argv[1]);
+    return a !== null && b !== null ? a === b : path.resolve(self) === path.resolve(process.argv[1]);
+  }
+}
+
 if (isMainModule(import.meta.url)) {
   main().catch((e) => {
     console.error(e);

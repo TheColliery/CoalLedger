@@ -36,7 +36,7 @@ function run(args, { home, proj }) {
   return spawnSync(process.execPath, [CLI, ...args], {
     cwd: proj,
     encoding: 'utf8',
-    env: { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: '' },
+    env: { ...process.env, HOME: home, USERPROFILE: home, TEMP: home, TMP: home, TMPDIR: home, CLAUDE_CONFIG_DIR: '' },
     timeout: 20000,
   });
 }
@@ -214,7 +214,7 @@ test('configure --help: the --global line names the path this run would ACTUALLY
     fs.mkdirSync(cfgDir, { recursive: true });
     const r = spawnSync(process.execPath, [CLI, '--help'], {
       cwd: proj, encoding: 'utf8', timeout: 20000,
-      env: { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: cfgDir },
+      env: { ...process.env, HOME: home, USERPROFILE: home, TEMP: home, TMP: home, TMPDIR: home, CLAUDE_CONFIG_DIR: cfgDir },
     });
     assert.ok(r.stdout.includes(path.join(cfgDir, '.coalledger.json')),
       `the --global help line must name the resolved global path; got:\n${r.stdout}`);
@@ -235,16 +235,20 @@ function canSymlinkCli() {
 }
 const CLI_SYMLINK_OK = canSymlinkCli();
 
-test('configure: an OVER-SIZE project config is treated as absent, never read in full, and the run still succeeds with defaults', () => {
+// 29mo (T-69): this test used to pin the defect it now refuses. An over-size config the run does not read was "treated as absent" and
+// REPLACED from defaults with exit 0. The run never read those bytes, so it must not rewrite them: it is refused by name, exit 1, and the
+// file is left as it was.
+test('configure: an OVER-SIZE project config is refused by name (exit 1) and is never replaced, because the run did not read it', () => {
   const { home, proj } = sandbox();
   try {
     fs.mkdirSync(path.join(proj, '.claude', 'coal'), { recursive: true });
     const cfgPath = path.join(proj, '.claude', 'coal', 'coalledger.json');
-    fs.writeFileSync(cfgPath, '/*' + 'x'.repeat(1024 * 1024) + '*/'); // over MAX_CONFIG_BYTES
+    const original = '/*' + 'x'.repeat(1024 * 1024) + '*/'; // over MAX_CONFIG_BYTES
+    fs.writeFileSync(cfgPath, original);
     const r = run(['--updateCheckDays', '9'], { home, proj });
-    assert.strictEqual(r.status, 0, `an over-size existing config must not crash the run; got:\n${r.stdout}${r.stderr}`);
-    const written = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-    assert.strictEqual(written.updateCheckDays, 9, 'the rebuild must still succeed from defaults, over-size old content treated as absent');
+    assert.strictEqual(r.status, 1, `an over-size existing config is refused (exit 1); got ${r.status}:\n${r.stdout}${r.stderr}`);
+    assert.match(`${r.stdout}${r.stderr}`, /could not be read \(ECONFIGTOOLARGE\); nothing was written/);
+    assert.strictEqual(fs.readFileSync(cfgPath, 'utf8'), original, 'the over-size config the run did not read was replaced');
   } finally { clean(home, proj); }
 });
 
@@ -260,7 +264,12 @@ test('configure: writing to the PROJECT config target that is an EXISTING SYMLIN
     fs.symlinkSync(victim, cfgPath, 'file');
     const r = run(['--updateCheckDays', '9'], { home, proj });
     assert.notStrictEqual(r.status, 0, 'a write refused by the write guard must exit non-zero (fail loud)');
-    assert.match(r.stderr + r.stdout, /refused/i, `the refusal must be reported, not silently swallowed; got:\n${r.stdout}${r.stderr}`);
+    // 29mv (CI fix): the READ refuses a link that leaves the project before the write guard is reached (T-69), so the refusal is the
+    // reader's line, not the write guard's word "refused". Match that line exactly: the first FAIL line, its file, its reason.
+    // The path is compared by its file name because the CLI prints the project path it resolved, which may spell the temp folder differently.
+    const failLine = `${r.stdout}\n${r.stderr}`.split(/\r?\n/).find((l) => l.startsWith('FAIL ') && l.includes('coalledger.json'));
+    assert.ok(failLine, `the refusal must be reported on a FAIL line naming the config, not silently swallowed; got:\n${r.stdout}${r.stderr}`);
+    assert.ok(failLine.endsWith('could not be read (ENOTFILE); nothing was written'), `the refusal line is not the reader's line: ${failLine}`);
     assert.strictEqual(fs.readFileSync(victim, 'utf8'), 'ORIGINAL-OUTSIDE-FILE', 'the symlink target outside the project must be UNTOUCHED -- this is the actual security property');
   } finally { clean(home, proj); fs.rmSync(outside, { recursive: true, force: true }); }
 });
@@ -294,4 +303,155 @@ test('configure: a MALFORMED config\'s .bak is written from the bytes ALREADY RE
     const written = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
     assert.strictEqual(written.updateCheckDays, 9, 'the rebuild from defaults must still succeed and apply the flag, despite the non-zero exit');
   } finally { clean(home, proj); }
+});
+
+// ---- 16f unit A (CWK2-042, the mkdir-before-guard class): the config's parent folder is made ONLY after the chain from the project root is judged ----
+// `configure.mjs` ran `fs.mkdirSync(dirname(writePath), { recursive: true })` BEFORE writeRepoFile's containment check, so a `.claude` junction pointing OUTSIDE the
+// project got an empty `coal` folder created outside and only then was the write refused (Copilot thread 4227330887, the reviewer's witness 887). The guard now
+// judges the target before anything is made (mkdirRepoParents in repo-fs.mjs): a refused target makes nothing, here or outside.
+function canJunction() {
+  const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clg-cfg-junction-probe-')));
+  try {
+    fs.mkdirSync(path.join(d, 'a'));
+    fs.symlinkSync(path.join(d, 'a'), path.join(d, 'b'), 'junction');
+    return true;
+  } catch { return false; }
+  finally { fs.rmSync(d, { recursive: true, force: true }); }
+}
+const JUNCTION_CLI_OK = canJunction();
+function outsideDir() {
+  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clg-cfg-outside-')));
+}
+test('configure 16f A: a .claude junction to OUTSIDE the project is refused and NOTHING is made outside (witness 887; red on the mkdir-first code)', (t) => {
+  if (!JUNCTION_CLI_OK) { t.skip('this seat cannot create a junction on this box'); return; }
+  const { home, proj } = sandbox();
+  const outside = outsideDir();
+  t.after(() => clean(home, outside));
+  fs.symlinkSync(outside, path.join(proj, '.claude'), 'junction');
+  const r = run(['--severityFloor', 'high'], { home, proj });
+  assert.strictEqual(r.status, 1, `the write must be refused with exit 1; got ${r.status}\n${r.stdout}${r.stderr}`);
+  // 29nd (T-76): the walk of the folder chain refuses the junction at the READ, before the write guard is reached: the reader's line.
+  const failLine = `${r.stdout}\n${r.stderr}`.split(/\r?\n/).find((l) => l.startsWith('FAIL ') && l.includes('coalledger.json'));
+  assert.ok(failLine && failLine.endsWith('could not be read (ENOTFILE); nothing was written'), `the refusal at the link is the reader's line: ${failLine}`);
+  assert.deepStrictEqual(fs.readdirSync(outside), [], 'a refused target makes nothing outside the project');
+});
+test('configure 16f A: a .claude/coal junction (the second component) to OUTSIDE is refused and NOTHING is made outside', (t) => {
+  if (!JUNCTION_CLI_OK) { t.skip('this seat cannot create a junction on this box'); return; }
+  const { home, proj } = sandbox();
+  const outside = outsideDir();
+  t.after(() => clean(home, outside));
+  fs.mkdirSync(path.join(proj, '.claude'));
+  fs.symlinkSync(outside, path.join(proj, '.claude', 'coal'), 'junction');
+  const r = run(['--severityFloor', 'high'], { home, proj });
+  assert.strictEqual(r.status, 1, `exit ${r.status}\n${r.stdout}${r.stderr}`);
+  // 29nd (T-76): the walk refuses the second component at the READ: the reader's line, as in the first leg.
+  const failLine = `${r.stdout}\n${r.stderr}`.split(/\r?\n/).find((l) => l.startsWith('FAIL ') && l.includes('coalledger.json'));
+  assert.ok(failLine && failLine.endsWith('could not be read (ENOTFILE); nothing was written'), `the refusal at the second link is the reader's line: ${failLine}`);
+  assert.deepStrictEqual(fs.readdirSync(outside), [], 'nothing is written through the second component either');
+});
+test('configure 16f A: a .claude junction whose target stays INSIDE the project is refused too (the folder pin is literal, as for reads)', (t) => {
+  if (!JUNCTION_CLI_OK) { t.skip('this seat cannot create a junction on this box'); return; }
+  const { home, proj } = sandbox();
+  t.after(() => clean(home));
+  fs.mkdirSync(path.join(proj, 'shared'));
+  fs.symlinkSync(path.join(proj, 'shared'), path.join(proj, '.claude'), 'junction');
+  const r = run(['--severityFloor', 'high'], { home, proj });
+  assert.strictEqual(r.status, 1, `exit ${r.status}\n${r.stdout}${r.stderr}`);
+  assert.deepStrictEqual(fs.readdirSync(path.join(proj, 'shared')), [], 'nothing is made behind the link');
+});
+test('configure 16f A: a real .claude folder takes the config (the plain case, green before and after)', (t) => {
+  const { home, proj } = sandbox();
+  t.after(() => clean(home));
+  fs.mkdirSync(path.join(proj, '.claude'));
+  const r = run(['--severityFloor', 'high'], { home, proj });
+  assert.strictEqual(r.status, 0, `stderr: ${r.stderr}`);
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(proj, '.claude', 'coal', 'coalledger.json'), 'utf8')).severityFloor, 'high');
+});
+test('configure 16f A: a missing .claude and .claude/coal are created INSIDE the project, one at a time, and the config is written', (t) => {
+  const { home, proj } = sandbox();
+  t.after(() => clean(home));
+  assert.ok(!fs.existsSync(path.join(proj, '.claude')));
+  const r = run(['--severityFloor', 'high'], { home, proj });
+  assert.strictEqual(r.status, 0, `stderr: ${r.stderr}`);
+  assert.ok(fs.statSync(path.join(proj, '.claude', 'coal')).isDirectory());
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(proj, '.claude', 'coal', 'coalledger.json'), 'utf8')).severityFloor, 'high');
+});
+
+// ---- T-74 (29qx; witness scratchpad/29mo/r/witness.mjs ITEM2): a malformed config whose BACKUP target is a folder or a link is refused BEFORE any write ----
+// Before the fix readOnlyRefusal passed both (it knows only the write bit), the .bak write was refused, and the run wrote the new config over the
+// malformed one with a warning ("Overwriting without a backup"). The config bytes checked below are the data-loss proof.
+test('configure T-74: a malformed config with a FOLDER at its .bak is refused before any write; the config bytes are unchanged', (t) => {
+  const { home, proj } = sandbox();
+  t.after(() => clean(home, proj));
+  fs.mkdirSync(path.join(proj, '.claude', 'coal'), { recursive: true });
+  const cfgPath = path.join(proj, '.claude', 'coal', 'coalledger.json');
+  const BROKEN = 'not valid json at all {{{';
+  fs.writeFileSync(cfgPath, BROKEN);
+  fs.mkdirSync(cfgPath + '.bak');
+  const r = run(['--updateCheckDays', '9'], { home, proj });
+  assert.strictEqual(r.status, 1, `the run must exit 1, got ${r.status}\n${r.stdout}${r.stderr}`);
+  assert.strictEqual(fs.readFileSync(cfgPath, 'utf8'), BROKEN, 'the malformed config was overwritten although its backup target is a folder');
+  const failLine = `${r.stdout}\n${r.stderr}`.split(/\r?\n/).find((l) => l.startsWith('FAIL ') && l.includes(path.basename(cfgPath) + '.bak'));
+  assert.ok(failLine, `no FAIL line names the backup target:\n${r.stdout}${r.stderr}`);
+  assert.ok(failLine.includes('not a plain file'), `the refusal does not name the backup target as a non-file (a folder or a link): ${failLine}`);
+  assert.ok(failLine.includes('nothing was written'), `the refusal line does not say nothing was written: ${failLine}`);
+  assert.ok(fs.statSync(cfgPath + '.bak').isDirectory(), 'the folder at the backup target was touched');
+});
+
+test('configure T-74: a malformed config with a LINK at its .bak is refused before any write; nothing lands outside the project', (t) => {
+  if (!JUNCTION_CLI_OK) { t.skip('this seat cannot create a junction on this box'); return; }
+  const { home, proj } = sandbox();
+  const outside = outsideDir();
+  t.after(() => clean(home, proj, outside));
+  fs.mkdirSync(path.join(proj, '.claude', 'coal'), { recursive: true });
+  const cfgPath = path.join(proj, '.claude', 'coal', 'coalledger.json');
+  const BROKEN = 'not valid json at all {{{';
+  fs.writeFileSync(cfgPath, BROKEN);
+  fs.symlinkSync(outside, cfgPath + '.bak', 'junction');
+  const r = run(['--updateCheckDays', '9'], { home, proj });
+  assert.strictEqual(r.status, 1, `the run must exit 1, got ${r.status}\n${r.stdout}${r.stderr}`);
+  assert.strictEqual(fs.readFileSync(cfgPath, 'utf8'), BROKEN, 'the malformed config was overwritten although its backup target is a link');
+  assert.deepStrictEqual(fs.readdirSync(outside), [], 'a backup written through the link landed outside the project');
+  const failLine = `${r.stdout}\n${r.stderr}`.split(/\r?\n/).find((l) => l.startsWith('FAIL ') && l.includes(path.basename(cfgPath) + '.bak'));
+  assert.ok(failLine, `no FAIL line names the backup target:\n${r.stdout}${r.stderr}`);
+  assert.ok(failLine.includes('not a plain file'), `the refusal does not name the backup target as a non-file (a folder or a link): ${failLine}`);
+  assert.ok(failLine.includes('nothing was written'), `the refusal line does not say nothing was written: ${failLine}`);
+});
+
+// ---- 29qx LOW 3 (the reviewer's INSPECT of T-74, instances 4 and 5): the migration's two write targets, each a FOLDER. Both legs pass on the
+// refusal in targetRefusal. Under the reviewer's mutant N1 (that refusal line made dead) they go red: the proof is in scratchpad/29qx/b-v.md. ----
+function migrationProject(t) {
+  const { home, proj } = sandbox();
+  t.after(() => clean(home, proj));
+  fs.mkdirSync(path.join(proj, '.git')); // a project root for the walk, as scripts/lib/configure-migrate.test.mjs does
+  const legacy = path.join(proj, '.coalledger.json');
+  const LEGACY = '{ "language": "en" }\n';
+  fs.writeFileSync(legacy, LEGACY);
+  return { home, proj, legacy, LEGACY, newHome: path.join(proj, '.claude', 'coal', 'coalledger.json') };
+}
+
+test('29qx LOW 3 (a): a legacy config migrated with a FOLDER at <legacy>.bak is refused before the new home is written; the legacy file is kept', (t) => {
+  const { home, proj, legacy, LEGACY, newHome } = migrationProject(t);
+  fs.mkdirSync(legacy + '.bak');
+  const r = run(['--updateCheckDays', '9'], { home, proj });
+  assert.strictEqual(r.status, 1, `the run must exit 1, got ${r.status}\n${r.stdout}${r.stderr}`);
+  assert.strictEqual(fs.existsSync(newHome), false, 'the new home was written although the backup target is a folder');
+  assert.strictEqual(fs.readFileSync(legacy, 'utf8'), LEGACY, 'the legacy config changed');
+  assert.ok(fs.statSync(legacy + '.bak').isDirectory(), 'the folder at the backup target was touched');
+  const failLine = `${r.stdout}\n${r.stderr}`.split(/\r?\n/).find((l) => l.startsWith('FAIL ') && l.includes(path.basename(legacy) + '.bak'));
+  assert.ok(failLine, `no FAIL line names the backup target:\n${r.stdout}${r.stderr}`);
+  assert.ok(failLine.includes('not a plain file'), `the refusal does not name the backup target as a non-file: ${failLine}`);
+});
+
+test('29qx LOW 3 (b): a new home that is a FOLDER is refused before anything is written; the legacy file and its backup are untouched', (t) => {
+  const { home, proj, legacy, LEGACY, newHome } = migrationProject(t);
+  fs.mkdirSync(newHome, { recursive: true });
+  const r = run(['--updateCheckDays', '9'], { home, proj });
+  assert.strictEqual(r.status, 1, `the run must exit 1, got ${r.status}\n${r.stdout}${r.stderr}`);
+  assert.ok(fs.statSync(newHome).isDirectory(), 'the folder at the new home was touched');
+  assert.strictEqual(fs.readFileSync(legacy, 'utf8'), LEGACY, 'the legacy config changed');
+  assert.strictEqual(fs.existsSync(legacy + '.bak'), false, 'a backup was written before the refusal');
+  const failLine = `${r.stdout}\n${r.stderr}`.split(/\r?\n/).find((l) => l.startsWith('FAIL ') && l.includes(path.basename(newHome)));
+  assert.ok(failLine, `no FAIL line names the new home:\n${r.stdout}${r.stderr}`);
+  assert.ok(failLine.includes('not a plain file'), `the refusal does not name the new home as a non-file: ${failLine}`);
 });

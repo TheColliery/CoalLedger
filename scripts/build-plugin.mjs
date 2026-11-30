@@ -25,6 +25,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { mkdirRepoParents, writeRepoFile } from './lib/repo-fs.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(repo, 'plugin');
@@ -33,10 +34,18 @@ const dist = path.join(repo, 'plugin');
 // carries that a user does not need.
 export const DIST_ITEMS = [
   path.join('.claude-plugin', 'plugin.json'),
+  // 29mq (the icon form): the listing icon sits at the PLUGIN ROOT, where the manifest's "icon": "./icon.png" points, never inside .claude-plugin/. A PNG copied byte for byte (cpSync, never a text read).
+  'icon.png',
   'commands',
   'hooks',
   'skills',
   path.join('scripts', 'lib'),
+  // order 29c (the Antigravity route): AG registers a FOLDER holding plugin.json and hooks.json at its root, runs a hook command from the folder
+  // holding hooks.json, and reads the logo inside the installed folder. Claude Code reads .claude-plugin/plugin.json and hooks/hooks.json, never these
+  // root paths, so the three items below ride beside the Claude Code entries without changing what that route loads.
+  'plugin.json',
+  'hooks.json',
+  'assets',
 ];
 
 // GENERATED engine copy: dist-relative path -> the ONE source it is copied from.
@@ -57,6 +66,10 @@ export const SKILL_ENGINE_DIR = path.join('skills', 'doc-structure', 'lib');
 // its own self-contained engine copy, generated from the same single
 // source (`scripts/lib/emdash.mjs`), never a second hand-tracked file.
 export const DOC_QUALITY_ENGINE_DIR = path.join('skills', 'doc-quality', 'lib');
+// T-20 (order 29z): doc-consistency's translation-pair pass is the same shape, a self-contained engine in its skill folder.
+export const DOC_CONSISTENCY_ENGINE_DIR = path.join('skills', 'doc-consistency', 'lib');
+// T-21 (order 29z): doc-standard's repository-scope pass is the same shape, a self-contained engine in its skill folder.
+export const DOC_STANDARD_ENGINE_DIR = path.join('skills', 'doc-standard', 'lib');
 export const GENERATED = new Map([
   // CWK-137: repo-fs.mjs (the bounded, kind-gated repo-path reader) rides beside
   // md-checks.mjs the same way md-ast.mjs already does -- md-checks.mjs's own
@@ -77,6 +90,27 @@ export const GENERATED = new Map([
   // this one is imported by BOTH siblings in this dir, which is fine, since
   // neither imports the OTHER, only this shared leaf.
   [path.join(DOC_QUALITY_ENGINE_DIR, 'repo-fs.mjs'), path.join('scripts', 'lib', 'repo-fs.mjs')],
+  // T-20: translation-pairs.mjs imports repo-fs.mjs (kind-gated reads) and git-env.mjs (the git spawn's env), so both
+  // ride beside it in the skill folder, each copied from its one source.
+  ...['translation-pairs.mjs', 'repo-fs.mjs', 'git-env.mjs'].map((f) => [
+    path.join(DOC_CONSISTENCY_ENGINE_DIR, f),
+    path.join('scripts', 'lib', f),
+  ]),
+  // The two engines read `translationPairs` and `emDash` through the config cascade, so each skill copy
+  // carries the cascade (config-load.mjs imports config-schema.mjs and jsonc.mjs), each copied from its one source.
+  ...['config-load.mjs', 'config-schema.mjs', 'jsonc.mjs'].map((f) => [
+    path.join(DOC_CONSISTENCY_ENGINE_DIR, f),
+    path.join('scripts', 'lib', f),
+  ]),
+  ...['config-load.mjs', 'config-schema.mjs', 'jsonc.mjs'].map((f) => [
+    path.join(DOC_QUALITY_ENGINE_DIR, f),
+    path.join('scripts', 'lib', f),
+  ]),
+  // T-21: repo-standard.mjs imports repo-fs.mjs (the bounded, kind-gated reader), so that leaf rides beside it.
+  ...['repo-standard.mjs', 'repo-fs.mjs'].map((f) => [
+    path.join(DOC_STANDARD_ENGINE_DIR, f),
+    path.join('scripts', 'lib', f),
+  ]),
 ]);
 
 const isTest = (p) => /\.test\.[cm]?js$/.test(p);
@@ -111,7 +145,8 @@ const isTest = (p) => /\.test\.[cm]?js$/.test(p);
 // every git spawn imports, is a different matter and still ships.
 // The test runner (wave-run.mjs, stdout-sync.mjs, machine-reading.mjs adopted by blob id from the .github canon, and this room's test-plan.mjs, 09a) is likewise a development tool
 // that scripts/test.mjs calls and nothing installed does; it replaces test-spawn.mjs (08b), which was build-only for the same reason.
-const BUILD_ONLY_LIB_NAMES = new Set(['desc-cap.mjs', 'claude-ai-trim.mjs', 'pointer-check.mjs', 'emdash.mjs', 'lang-mechanics.mjs', 'release-shape.mjs', 'asset-upload-mode.mjs', 'release-prune.mjs', 'secret-scan.mjs', 'test-plan.mjs', 'wave-run.mjs', 'stdout-sync.mjs', 'machine-reading.mjs', 'git-env-census.mjs', 'git-env-census.vectors.mjs', 'git-env-pins.mjs']);
+// agy-probe.mjs (order 29c) is the same kind of tool: only scripts/agy-validate.test.mjs imports it, to probe the agy CLI from the test.
+const BUILD_ONLY_LIB_NAMES = new Set(['desc-cap.mjs', 'claude-ai-trim.mjs', 'pointer-check.mjs', 'emdash.mjs', 'lang-mechanics.mjs', 'release-shape.mjs', 'asset-upload-mode.mjs', 'release-prune.mjs', 'secret-scan.mjs', 'test-plan.mjs', 'wave-run.mjs', 'stdout-sync.mjs', 'machine-reading.mjs', 'git-env-census.mjs', 'git-env-census.vectors.mjs', 'git-env-pins.mjs', 'front-door-links.mjs', 'agy-probe.mjs', 'translation-pairs.mjs', 'repo-standard.mjs']);
 const isBuildOnlyLib = (p) => BUILD_ONLY_LIB_NAMES.has(path.basename(p));
 const isDistExcluded = (p) => isTest(p) || isBuildOnlyLib(p);
 
@@ -140,18 +175,48 @@ function filesMatch(a, b) {
   return crlfToLf(bufA) === crlfToLf(bufB);
 }
 
-export function buildDist(distRoot = dist) {
+// 29d CWK2-079: a link or junction in a source the build copies is refused by name, never copied as a link and never followed. Walks with lstat;
+// a source that is absent is left to the copy below, which fails on its own. Runs BEFORE the dist is removed, so a refused build leaves plugin/ as it was.
+// 29d c2 (r34 M1): the first link on the path from `root` down to `rel`, component by component with lstat. `root` itself is not walked, and a link
+// at a PARENT component is found as well as the entry's own. Null when there is none, or when the path is absent. The 15b folder walk
+// (repo-fs.mjs folderChainIsPlain) is internal there, and exporting it would change the generated skill copies, so the same lstat rule is written here.
+function firstLinkAbove(root, rel) {
+  let cur = '';
+  for (const part of rel.split(path.sep)) {
+    cur = cur ? path.join(cur, part) : part;
+    let st;
+    try { st = fs.lstatSync(path.join(root, cur)); } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+    if (st.isSymbolicLink()) return cur;
+  }
+  return null;
+}
+
+function assertNoLinks(root, rel) {
+  const link = firstLinkAbove(root, rel);
+  if (link !== null) throw new Error(`${link}: a link or junction in the source tree is refused (the build copies files, never links)`);
+  let st;
+  try { st = fs.lstatSync(path.join(root, rel)); } catch (e) { if (e.code === 'ENOENT') return; throw e; }
+  if (st.isDirectory()) for (const n of fs.readdirSync(path.join(root, rel))) assertNoLinks(root, path.join(rel, n));
+}
+
+export function buildDist(distRoot = dist, srcRoot = repo) {
+  // 29f T-12: a link as the dist root is refused by name before anything is removed; the removal below never reaches through it.
+  let distRootSt = null;
+  try { distRootSt = fs.lstatSync(distRoot); } catch (e) { if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e; }
+  if (distRootSt && distRootSt.isSymbolicLink()) throw new Error(`${path.basename(distRoot)}: a link or junction at the dist root is refused (the build removes and rewrites plugin/, and never through a link)`);
+  for (const rel of DIST_ITEMS) assertNoLinks(srcRoot, rel);
+  for (const [, srcRel] of GENERATED) assertNoLinks(srcRoot, srcRel);
   fs.rmSync(distRoot, { recursive: true, force: true });
   for (const rel of DIST_ITEMS) {
-    const src = path.join(repo, rel);
+    const src = path.join(srcRoot, rel);
     const dst = path.join(distRoot, rel);
     fs.mkdirSync(path.dirname(dst), { recursive: true });
     fs.cpSync(src, dst, { recursive: true, filter: (s) => !isDistExcluded(s) }); // recursive always; EXCLUDE *.test.* + build-only libs — dev-only tooling never ships (clean-clone)
   }
   for (const [distRel, srcRel] of GENERATED) {
     const dst = path.join(distRoot, distRel);
-    fs.mkdirSync(path.dirname(dst), { recursive: true });
-    fs.copyFileSync(path.join(repo, srcRel), dst);
+    mkdirRepoParents(path.dirname(dst), distRoot); // 29d: the link-refusing helpers, never a bare mkdir + copy that follows a link at dst or a parent of dst
+    writeRepoFile(dst, fs.readFileSync(path.join(srcRoot, srcRel)), distRoot);
   }
 }
 
@@ -174,21 +239,37 @@ export function missingDistSources(srcRoot = repo) {
 
 export function checkDist(distRoot = dist, srcRoot = repo) {
   const out = [];
+  // 29f T-12: a linked dist root is named and not walked through (the walk would compare, or recurse into, whatever the link points at).
+  let distRootSt = null;
+  try { distRootSt = fs.lstatSync(distRoot); } catch (e) { if (e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e; }
+  if (distRootSt && distRootSt.isSymbolicLink()) { out.push(`symlink plugin/ root (refused, not followed): ${path.basename(distRoot)}`); return out; }
   for (const rel of missingDistSources(srcRoot)) out.push(`missing source DIST_ITEM: ${rel} (nothing to ship, and nothing compared)`);
   const filesUnder = (root, rel) => {
     if (isDistExcluded(rel)) return []; // excluded from the dist -> excluded here too, both directions
     const abs = path.join(root, rel);
-    if (!fs.existsSync(abs)) return [];
-    if (fs.statSync(abs).isDirectory()) return fs.readdirSync(abs).flatMap((n) => filesUnder(root, path.join(rel, n)));
+    let st;
+    try { st = fs.lstatSync(abs); } catch (e) { if (e.code === 'ENOENT') return []; throw e; } // absent is nothing to compare; any other failure is loud
+    // 29d CWK2-079: a link is named and never followed: a dangling link would pass as absent, and a link to a parent would recurse without end.
+    if (st.isSymbolicLink()) { out.push(`symlink in DIST_ITEM (refused, not followed): ${rel}`); return []; }
+    if (st.isDirectory()) return fs.readdirSync(abs).flatMap((n) => filesUnder(root, path.join(rel, n)));
     return [rel];
   };
+  // 29d c2 (r34 M1): a link at a parent component names the item and skips it in that tree, instead of comparing or recursing through it.
+  const linkAboveItem = (root, item) => {
+    const link = firstLinkAbove(root, item);
+    if (link === null) return false;
+    out.push(`symlink in DIST_ITEM (refused, not followed): ${link}`);
+    return true;
+  };
   for (const item of DIST_ITEMS) {
-    for (const rel of filesUnder(srcRoot, item)) {
+    const srcLinked = linkAboveItem(srcRoot, item);
+    for (const rel of srcLinked ? [] : filesUnder(srcRoot, item)) {
       const d = path.join(distRoot, rel);
       if (!fs.existsSync(d)) out.push(`missing in plugin/: ${rel}`);
       else if (!filesMatch(path.join(srcRoot, rel), d)) out.push(`stale in plugin/: ${rel}`);
     }
-    for (const rel of filesUnder(distRoot, item)) {
+    const distLinked = linkAboveItem(distRoot, item);
+    for (const rel of distLinked ? [] : filesUnder(distRoot, item)) {
       if (GENERATED.has(rel)) continue; // build output, byte-checked against its own source below
       if (!fs.existsSync(path.join(srcRoot, rel))) out.push(`orphan in plugin/ (no source): ${rel}`);
     }

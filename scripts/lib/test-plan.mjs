@@ -12,13 +12,23 @@
 // scripts/secret-gate.test.mjs 48.0 s, scripts/lib/wave-run.test.mjs 36.1 s, scripts/verify.test.mjs 25.3 s). The whole-run deadline is 1.7 times the longest whole run, 1.7 x 264 s
 // = 448.8 s, rounded to 450 s; the 300 s of 09a sat at 88% of the 264 s run (INSPECT 09b MEDIUM-1). Re-derive: time three runs of `node scripts/test.mjs` (the per-file times come
 // from the runner's start and exit events).
-// Not measured: a CI runner (macOS and Windows runners are slower; the first CI run after a push is that venue, and a deadline hit there is a number to raise with the run's time beside it),
-// Node 22, Linux, macOS.
+// The three clocks rest on the 2026-11-18 basis at HEAP_MB below (scratchpad/29is/b-29is.md): the windows Node 22 CI cut of scripts/secret-gate.test.mjs, measured 187.8 s on that leg at
+// 4f7459f. The 2026-10-09 figures above are the record of the roster they were measured on; the 2026-11-16 figure (142.2 s alone, Node 26; CI cut at 120.0 s, run 43826816558) is history.
+// Measured: this box (node 24.19, the figures above) and the windows Node 22 CI leg (the venue that set TEST_TIMEOUT_MS). No per-file figure is recorded here for Node 22 on Linux or
+// macOS, nor for the other CI legs; a deadline hit on any venue is a number to raise with the run's time beside it.
 
 export const HEAP_MB = 2048;
-export const TEST_TIMEOUT_MS = 120000; // per TEST (--test-timeout): about twice the slowest FILE measured (54.6 s), and the value the other rooms use
-export const FILE_CLOCK_MS = 240000; // per FILE wall clock: 4.4 times the slowest file; it ends a hang before the first test, which --test-timeout never reaches, and the rest of the roster still runs
-export const RUN_TIMEOUT_MS = 450000; // the waves: 1.7 times the longest whole run measured (264 s), rounded to 450 s. The waves stay inside the gate job's 10-minute timeout-minutes in ci.yml, so a stuck run ends in the runner, loudly, before the job clock does
+// Sized 2026-11-18 (scratchpad/29is/b-29is.md), from the slowest VENUE's reading, not the local box: on Node 22 --test-timeout binds the whole FILE, and secret-gate.test.mjs was cut
+// at 240 s on windows-latest, node 22 (job 134775496122, run 44296702679); CoalMine's windows Node 22 leg cut it at 240 s once and passed on re-run (leg 268 s); CoalHearth's 120 s
+// clock cut it on macOS and windows Node 22; CoalGob (400 s) and CoalWash (420 s) are green; CoalFace is inside 240 s (job 182 s). On this box it runs 140.5 s alone (the local
+// Node major is not named here). 400 s is the venue's reading with headroom, and it stays under FILE_CLOCK_MS (480 s) and RUN_TIMEOUT_MS (540 s), which stay under the 600 s gate job.
+export const TEST_TIMEOUT_MS = 400000; // per TEST on Node 24 and per FILE on Node 22 (--test-timeout): 400 s, the slowest venue's reading above; the cut at 240 s was not the local 140.5 s
+// per FILE wall clock: 480 s; it ends a hang before the first test, which --test-timeout never reaches, and the rest of the roster still runs; it stays above TEST_TIMEOUT_MS so the per-test clock fires first
+export const FILE_CLOCK_MS = 480000;
+// a file whose wall time is at least this long gets one TIME line in the log, so the next clock is sized from a number a run printed, not from memory; below it every file would flood the log
+export const SLOW_FILE_LOG_MS = 30000;
+// the waves: 540 s, above FILE_CLOCK_MS. The gate job is 600 s (ci.yml timeout-minutes 10); its worst measured leg spent 15 s before the test step (checkout, setup-node, verify, run 43826816558), so 540 s leaves about 45 s of the job spare. A stuck run ends in the runner, loudly, before the job clock does
+export const RUN_TIMEOUT_MS = 540000;
 
 // The expectation check (testing.md: a gate judges a run by the TAP test names it expects, never by the exit code and pass count alone).
 // wave-run reads a file whose only result line names the file itself as VACUOUS (process.exit(0) before the tests, or inside the first), but names one gap open: a file whose

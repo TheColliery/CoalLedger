@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { SANDBOX_ENV } from '../test-sandbox.mjs';
 import { fileURLToPath } from 'node:url';
 import { checkDocument } from './md-checks.mjs';
 
@@ -18,7 +19,7 @@ const CLI = path.join(here, 'md-checks.mjs');
 
 function run(name) {
   const p = path.join(FIX, name);
-  return checkDocument(fs.readFileSync(p, 'utf8'), { filePath: p });
+  return checkDocument(fs.readFileSync(p, 'utf8'), { filePath: p, root: FIX }); // 29ph: the fixtures folder is the run's root
 }
 const pairs = (f) => f.map((x) => `${x.check}@${x.line}`).sort();
 
@@ -82,6 +83,52 @@ test('fileExists is injectable (hermetic file checks)', () => {
   assert.strictEqual(findings.length, 1);
   assert.ok(findings[0].message.includes('b.md'));
   assert.strictEqual(seen.length, 2);
+});
+
+// T-29 (order 29am): a link target that DECODES to an absolute, network or device path is never resolved. The check runs
+// on the decoded text: the raw URL passes every raw-string test.
+const LEAVES_TREE = ['%5C%5Cs%5Cx.md', '%2F%2Fs/y.md', 'C%3A%5Cx.md', 'C%3Ax.md', '%5C%5C%3F%5CC:%5Cx.md'];
+
+test('a percent-decoded network-path link target is never resolved: no fileExists call, no finding', () => {
+  const seen = [];
+  const findings = checkDocument('[a](%5C%5Cserver.example.invalid%5Cshare%5Cx.md) [b](%2F%2Fserver.example.invalid/share/y.md)\n', {
+    filePath: path.join(FIX, 'virtual.md'),
+    fileExists: (p) => { seen.push(p); return false; },
+  });
+  assert.deepStrictEqual(seen.filter((p) => p.includes('server.example.invalid')), []);
+  assert.deepStrictEqual(findings.filter((f) => f.check === 'file-missing'), []);
+});
+
+for (const target of LEAVES_TREE) {
+  test(`a link target decoding to a non-relative path is not resolved: ${target}`, () => {
+    const seen = [];
+    const findings = checkDocument(`[a](${target})\n`, {
+      filePath: path.join(FIX, 'virtual.md'),
+      fileExists: (p) => { seen.push(p); return false; },
+    });
+    assert.strictEqual(seen.length, 0, `fileExists called with ${JSON.stringify(seen)}`);
+    assert.deepStrictEqual(findings, []);
+  });
+}
+
+test('relative link targets inside the tree are still resolved and checked (every form)', () => {
+  const seen = [];
+  const findings = checkDocument('[a](./a.md) [b](../b.md) [c](sub/c.md#frag) [d](d%20e.md) [e](%E0%B8%81.md)\n', {
+    filePath: path.join(FIX, 'virtual.md'),
+    fileExists: (p) => { seen.push(p); return true; },
+  });
+  for (const tail of ['a.md', 'b.md', path.join('sub', 'c.md'), 'd e.md', 'ก.md']) {
+    assert.ok(seen.some((p) => p.endsWith(tail)), `resolved ${tail}`);
+  }
+  assert.deepStrictEqual(findings, []);
+});
+
+test('a missing relative link target still gives file-missing', () => {
+  const findings = checkDocument('[x](./missing.md)\n', {
+    filePath: path.join(FIX, 'virtual.md'),
+    fileExists: () => false,
+  });
+  assert.deepStrictEqual(findings.map((f) => f.check), ['file-missing']);
 });
 
 test('cross-file anchors read the target through the injectable readFile', () => {
@@ -185,7 +232,7 @@ test('image-alt-missing is silent on a code span or fenced block (AST-native, no
 });
 
 test('CONFIRMED checks never carry a suspected field (backward compat — old finding shape unchanged)', () => {
-  const findings = checkDocument('# T\n\n[dead](./gone.md)\n', { filePath: path.join(FIX, 'virtual.md') });
+  const findings = checkDocument('# T\n\n[dead](./gone.md)\n', { filePath: path.join(FIX, 'virtual.md'), root: FIX });
   assert.strictEqual(findings.length, 1);
   assert.strictEqual(findings[0].check, 'file-missing');
   assert.ok(!('suspected' in findings[0]));
@@ -196,7 +243,7 @@ test('CONFIRMED checks never carry a suspected field (backward compat — old fi
 // ---------------------------------------------------------------------------
 
 test('CLI --json: exit 0, parseable JSON, counts match the library', () => {
-  const r = spawnSync(process.execPath, [CLI, '--json', path.join(FIX, 'defects-structure.md')], { encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [CLI, '--json', path.join(FIX, 'defects-structure.md')], { encoding: 'utf8', env: SANDBOX_ENV });
   assert.strictEqual(r.status, 0, r.stderr);
   const out = JSON.parse(r.stdout);
   assert.strictEqual(out.length, 1);
@@ -204,13 +251,13 @@ test('CLI --json: exit 0, parseable JSON, counts match the library', () => {
 });
 
 test('CLI human output: one line per finding + a summary line', () => {
-  const r = spawnSync(process.execPath, [CLI, path.join(FIX, 'decoy-clean.md')], { encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [CLI, path.join(FIX, 'decoy-clean.md')], { encoding: 'utf8', env: SANDBOX_ENV });
   assert.strictEqual(r.status, 0, r.stderr);
   assert.ok(r.stdout.includes('0 finding(s) across 1 file(s)'));
 });
 
 test('CLI fails loud on an unreadable file (exit 1) but still checks the rest', () => {
-  const r = spawnSync(process.execPath, [CLI, path.join(FIX, 'does-not-exist.md'), path.join(FIX, 'decoy-thai.md')], { encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [CLI, path.join(FIX, 'does-not-exist.md'), path.join(FIX, 'decoy-thai.md')], { encoding: 'utf8', env: SANDBOX_ENV });
   assert.strictEqual(r.status, 1);
   assert.ok(r.stderr.includes('FAIL'));
   assert.ok(r.stdout.includes('0 finding(s)'), 'the readable file was still checked');
@@ -219,25 +266,28 @@ test('CLI fails loud on an unreadable file (exit 1) but still checks the rest', 
 // --- H1 (CoalBoard dogfood): the parser must not go quadratic on crafted docs ---
 import { parseMarkdown } from './md-ast.mjs';
 
-test('H1: a pathological inline-link doc parses in bounded (near-linear) time, not O(N^2)', () => {
-  // `[a](` repeated N: each `]` used to re-scan the tail to EOS -> O(N^2) hang.
-  // Bounded now (MAX_INLINE_DEST): assert a 4000-fragment (16 KB) doc — which the
-  // pre-fix code took ~700ms on and ~2.9s at 8000 — finishes comfortably fast.
-  const doc = '[a]('.repeat(4000);
-  const t0 = process.hrtime.bigint();
-  parseMarkdown(doc);
-  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
-  assert.ok(ms < 1500, `pathological parse should be bounded, took ${ms.toFixed(0)}ms`);
+const countNodes = (doc, type) => { let c = 0; walk(parseMarkdown(doc), (n) => { if (n.type === type) c++; }); return c; };
+
+test('H1: an inline destination past MAX_INLINE_DEST stays literal text (the bound that keeps `[a](` repeated linear), and one inside it is still a link', () => {
+  // `[a](` repeated N: each `]` used to re-scan the tail to EOS -> O(N^2) hang (~700ms at 4000, ~2.9s at 8000).
+  // The bound is MAX_INLINE_DEST (2048): the scan gives up past it and the text stays literal. The proof is the
+  // BOUND ITSELF, not a clock (testing.md Determinism): a closed link whose destination is 3000 characters would
+  // be a link without the bound, and is none with it; a 2048-character one sits on the edge and stays a link.
+  assert.strictEqual(countNodes('[a](' + 'x'.repeat(3000) + ')', 'link'), 0, 'a destination over the cap must not become a link');
+  assert.strictEqual(countNodes('[a](' + 'x'.repeat(2048) + ')', 'link'), 1, 'a destination exactly at the cap is still a link');
+  assert.strictEqual(countNodes('[a](' + 'x'.repeat(100) + ')', 'link'), 1);
+  parseMarkdown('[a]('.repeat(4000)); // the pathological shape still parses to the end (the runner's per-test clock is its only bound)
 });
 
 test('H1: checkDocument flags an over-cap doc and does NOT parse it (SIZE-only transitive vector closed — depth is a SEPARATE guard, see doc-too-nested below, board U13/F1)', () => {
-  const over = 'x'.repeat(600 * 1024); // > 512 KB
-  const t0 = process.hrtime.bigint();
+  // The proof that it is NOT parsed is the content, not a clock (testing.md Determinism): a leading line that parses to a real finding
+  // (a link to a missing anchor) would be reported beside doc-too-large if the over-cap doc were parsed, and is not.
+  const control = checkDocument('[x](#nowhere)\n');
+  assert.deepStrictEqual(control.map((x) => x.check), ['anchor-missing'], 'the control line is a finding when the doc is parsed');
+  const over = '[x](#nowhere)\n' + 'x'.repeat(600 * 1024); // > 512 KB
   const f = checkDocument(over);
-  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
   assert.strictEqual(f.length, 1);
   assert.strictEqual(f[0].check, 'doc-too-large');
-  assert.ok(ms < 100, `an over-cap doc must be flagged instantly, took ${ms.toFixed(0)}ms`);
   // a benign doc just under the cap still parses normally (no false "too large")
   const ok = checkDocument('# Title\n\nnormal content\n');
   assert.ok(!ok.some((x) => x.check === 'doc-too-large'));
@@ -283,12 +333,12 @@ test('U13/F1: doc-too-nested fires past the container-depth cap, and a benign do
 // -> `['doc-too-nested']` on a document that renders perfectly. Both GREEN
 // below, against the corrected fence-aware, marker-general guard. ---
 test('U13/F1 H1 (findings-back): a list-marker prefix no longer bypasses the container-depth guard', () => {
-  const t0 = process.hrtime.bigint();
-  const f = checkDocument('- ' + '>'.repeat(20000) + ' hi\n'); // the exact 20,000-marker shape measured at 13s pre-fix
-  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
+  // The shape measured at 13s pre-fix. The proof is the verdict, not a clock (testing.md Determinism): the old guard returned [] for it
+  // after the full 13s, so exactly one doc-too-nested finding is only possible when the guard short-circuits at the cap.
+  const f = checkDocument('- ' + '>'.repeat(20000) + ' hi\n');
   assert.strictEqual(f.length, 1);
   assert.strictEqual(f[0].check, 'doc-too-nested');
-  assert.ok(ms < 200, `the pathological case must now be the FAST case (short-circuits at the cap), took ${ms.toFixed(0)}ms`);
+  assert.match(f[0].message, /> 200\)/, 'the finding names the cap it was refused at');
 });
 
 test('U13/F1 M1 (findings-back): a `>`-heavy fenced code block does not cry-wolf, and a real finding elsewhere in the same doc survives', () => {
@@ -297,18 +347,111 @@ test('U13/F1 M1 (findings-back): a `>`-heavy fenced code block does not cry-wolf
   // the early-return failure mode named in the finding: a false doc-too-
   // nested would have swallowed this file-missing finding too
   const mixed = '```\n' + '>'.repeat(250) + '\n```\n\n[dead link](./nope.md)\n';
-  const findings = checkDocument(mixed, { filePath: path.join(FIX, 'probe.md') });
+  const findings = checkDocument(mixed, { filePath: path.join(FIX, 'probe.md'), root: FIX });
   assert.ok(!findings.some((x) => x.check === 'doc-too-nested'));
   assert.ok(findings.some((x) => x.check === 'file-missing'), 'the real finding after the fence must not be dropped');
 });
 
+// T-33 (order 29am): the nesting guard closes a fence as the parser does: a run of the opener's character, at least as
+// long, then only spaces and tabs. A line with text after its run is code, not a closer. A tab-led line is indented code.
+const DEEP_QUOTES = '> '.repeat(400) + 'q\n';
+
+test('T-33: a fence line with text after its run does not close the fence, so the quotes after it are still counted', () => {
+  assert.ok(checkDocument('```\n``` x\n```\n' + DEEP_QUOTES).some((x) => x.check === 'doc-too-nested'));
+  assert.ok(checkDocument(DEEP_QUOTES).some((x) => x.check === 'doc-too-nested'), 'control: the same quotes with no fence');
+});
+
+test('T-33: a tab-led fence line is indented code, not a fence, so the quotes after it are counted', () => {
+  assert.ok(checkDocument('\t```\n' + DEEP_QUOTES).some((x) => x.check === 'doc-too-nested'));
+});
+
+test('T-33: a longer run closes the fence, a trailing tab does too, and a shorter run does not', () => {
+  assert.ok(checkDocument('```\n````\n' + DEEP_QUOTES).some((x) => x.check === 'doc-too-nested'), 'a longer closer closes');
+  assert.ok(checkDocument('```\n```\t\n' + DEEP_QUOTES).some((x) => x.check === 'doc-too-nested'), 'a trailing-tab closer closes');
+  assert.ok(!checkDocument('````\n```\n' + DEEP_QUOTES).some((x) => x.check === 'doc-too-nested'), 'a shorter run is literal code');
+});
+
+// T-33(b): FENCE_OPEN_RE backtracked over a long backtick run when an interior CR stopped its tail. The line is first in
+// the document, and a 300-level quote line after it trips the depth guard, so the time measured is the fence scan alone
+// (the parser is not reached). Budget 250 ms; the old scan takes about 3.4 s at 48,000 backticks on the reviewer's box.
+test('T-33(b): a long backtick run followed by an interior CR is scanned in linear time (best of 3 under 250 ms)', () => {
+  const budgetMs = 250;
+  const src = '`'.repeat(48000) + '\rx\n' + '> '.repeat(300) + 'q\n';
+  const times = [];
+  for (let i = 0; i < 3; i++) {
+    const t0 = process.hrtime.bigint();
+    const f = checkDocument(src);
+    times.push(Number(process.hrtime.bigint() - t0) / 1e6);
+    assert.ok(f.some((x) => x.check === 'doc-too-nested'));
+    if (times[i] > 20 * budgetMs) break; // a run this far past the budget is a fail: stop now, so the assert names it
+  }
+  assert.ok(Math.min(...times) < budgetMs, `best of ${times.length} = ${Math.min(...times).toFixed(1)} ms, budget ${budgetMs} ms`);
+});
+
+// M2 (order 29am bounce 1): a fence opened after a list marker is not a fence the guard can place. Its indented closer is
+// not a new opener, and nothing after it is hidden. Each expectation is the parser's own depth over 200 for the shape
+// (the reviewer's agreement harness, 12 of 6,000 disagreed before this change).
+const DEEP210 = '> '.repeat(210) + 'q\n';
+function flaggedAfter(lines) {
+  return checkDocument(lines.join('\n') + '\n' + DEEP210).some((x) => x.check === 'doc-too-nested');
+}
+
+test('M2: a list-item fence whose indented closer is followed by 210 quote levels is flagged (the parser sees them)', () => {
+  assert.ok(flaggedAfter(['- ```', '   ```']));
+});
+
+test('M2: the same list-item fence with a line of text before the quotes is flagged', () => {
+  assert.ok(flaggedAfter(['- ```', '   ```', 'a']));
+});
+
+test('M2: a backtick run in a line before the list item does not change the flag', () => {
+  assert.ok(flaggedAfter(['`` `', '- ```', '   ```']));
+});
+
+test('M2: an indented tab-led or four-space fence line inside the list item is still flagged', () => {
+  assert.ok(flaggedAfter(['- ```', '   ```', '  \t```', '    ```']));
+});
+
+test('M2 (class L): a column-0 fence after a counted region is counted, not skipped: flagged (the parser reads it as code, an over-report kept on purpose)', () => {
+  assert.ok(flaggedAfter(['- ```', '   ```', '```\r']));
+});
+
+// The reviewer's under-report (r46b, the harness's U+2028 document): a column-0 closer-like line after an indented fence.
+test('M2 r46b: a column-0 fence after an indented fence and a U+2028 line is counted (flagged)', () => {
+  assert.ok(flaggedAfter(['- ```', '```' + String.fromCharCode(32) + String.fromCharCode(8232), '   ```', '````']));
+});
+
+test('M2 (class L): a one-space fence after a list marker is counted (flagged): the parser reads it as top-level, so this is an over-report kept on purpose', () => {
+  assert.ok(flaggedAfter(['- ```', ' ```']));
+});
+
+// M2 r46b (class L): a fence indented under a list item is counted, not skipped, so the nesting after it is never hidden.
+test('M2 r46b: a list item, then a fence indented under it, then quote levels: flagged at every size', () => {
+  for (const n of [210, 1000]) {
+    const s = '- a\n  ```\n' + '> '.repeat(n) + 'q\n';
+    assert.ok(checkDocument(s).some((x) => x.check === 'doc-too-nested'), `n=${n}`);
+  }
+});
+
+test('M2 r46b neighbour: a tilde fence indented under a list item is counted (flagged)', () => {
+  assert.ok(flaggedAfter(['- a', '  ~~~']));
+});
+
+test('M2 r46b neighbour: a four-space list continuation, then a three-space closer, is counted (flagged)', () => {
+  assert.ok(flaggedAfter(['- a', '    ```', '   ```']));
+});
+
+test('M2: a tab-led closer at the content column stays inside the item (flagged)', () => {
+  assert.ok(flaggedAfter(['- ```', '\t```', 'a']));
+});
+
 test('U13/F1: the CLI batch survives a crafted doc between two real files — no lost findings, no empty stdout', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cl-f1-'));
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'cl-f1-'));
   try {
     fs.writeFileSync(path.join(dir, 'good.md'), '[dead link](./nope.md)\n');
     fs.writeFileSync(path.join(dir, 'evil.md'), '>'.repeat(8000) + ' hi\n');
     fs.writeFileSync(path.join(dir, 'good2.md'), '[also dead](./nope2.md)\n');
-    const r = spawnSync(process.execPath, [CLI, '--json', path.join(dir, 'good.md'), path.join(dir, 'evil.md'), path.join(dir, 'good2.md')], { encoding: 'utf8' });
+    const r = spawnSync(process.execPath, [CLI, '--json', path.join(dir, 'good.md'), path.join(dir, 'evil.md'), path.join(dir, 'good2.md')], { encoding: 'utf8', env: SANDBOX_ENV });
     assert.notStrictEqual(r.stdout.trim(), '', 'stdout must not be empty — pre-fix this was 0 bytes');
     const out = JSON.parse(r.stdout);
     assert.strictEqual(out.length, 3, 'all three files present in the batch, none lost');
@@ -326,14 +469,17 @@ test('H11: a dense-emphasis doc (the processEmphasis O(N^2) vector) scans in bou
   // closer index to 0 and array-spliced per match -> O(N^2). Pre-fix wall times
   // measured through checkDocument: 47 KB ~= 2.5 s, 94 KB ~= 3.9 s, 188 KB ~= 26 s,
   // ~500 KB did not finish in 5 min. Linear now (~0.5 s at 188 KB). A 200 KB doc
-  // that took ~30 s pre-fix must finish comfortably under a generous bound (slow
-  // CI headroom; a reintroduced quadratic blows straight past it).
-  const doc = 'a*b_c*d_'.repeat(25000); // ~200 KB, under MAX_DOC_BYTES
-  const t0 = process.hrtime.bigint();
+  // that took ~30 s pre-fix. No wall-clock bound here (testing.md Determinism): the quadratic and the linear
+  // algorithm produce the SAME tree, so no assertion on the output can tell them apart, and a clock is the flake the rule bans.
+  // What this test pins is that the real parse of the big doc completes (the runner's per-test clock is its only bound) and
+  // yields the right structure: every `*b_c*` pair matched, nothing dropped, nothing mis-paired.
+  const unit = 'a*b_c*d_';
+  const doc = unit.repeat(25000); // ~200 KB, under MAX_DOC_BYTES
   const f = checkDocument(doc);
-  const ms = Number(process.hrtime.bigint() - t0) / 1e6;
   assert.ok(!f.some((x) => x.check === 'doc-too-large'), 'the fixture is under the cap (real parse, not short-circuited)');
-  assert.ok(ms < 6000, `dense-emphasis parse must be bounded, took ${ms.toFixed(0)}ms`);
+  assert.deepStrictEqual(f, []);
+  assert.strictEqual(countNodes(unit.repeat(5), 'emphasis'), 5, 'the small instance pairs one emphasis per unit');
+  assert.strictEqual(countNodes(doc, 'emphasis'), 25000, 'the big instance pairs the same, one emphasis per unit');
 });
 // (The angle-dest bound and backtick memo are the other two H11 paths; the angle
 // bound is guarded functionally in md-ast.test.mjs — a wall-clock guard there is
@@ -369,7 +515,7 @@ test('table cells: an escaped pipe loses its backslash, in and out of a code spa
     ['plain', 'a|b', 'escaped pipe outside a code span'],
   ]);
   assert.strictEqual(tables[0].children[1].children[1].children[0].type, 'inlineCode');
-  assert.deepStrictEqual(checkDocument(src, { filePath: path.join(FIX, 'table-escaped-pipe.md') }), []);
+  assert.deepStrictEqual(checkDocument(src, { filePath: path.join(FIX, 'table-escaped-pipe.md'), root: FIX }), []);
 });
 
 test('table cells: a node ending right before a dropped backslash keeps its own source end (CWK-153)', () => {
@@ -395,13 +541,13 @@ const NEST = (n) => '> '.repeat(n);
 test('16e E: a linked target nested past the depth cap is left unchecked, so no anchor-missing is reported against it (deterministic leg)', (t) => {
   const dir = linkFixture(t, { 'deep.md': '# Deep\n\n' + NEST(300) + 'x\n', 'shallow.md': '# Shallow\n\n' + NEST(3) + 'x\n' });
   const main = path.join(dir, 'main.md');
-  const run = (target) => checkDocument('# Main\n\n[d](' + target + '#nope)\n', { filePath: main }).filter((f) => f.check === 'anchor-missing');
+  const run = (target) => checkDocument('# Main\n\n[d](' + target + '#nope)\n', { filePath: main, root: dir }).filter((f) => f.check === 'anchor-missing');
   assert.strictEqual(run('./shallow.md').length, 1, 'control: a shallow target IS parsed, so its missing anchor is reported (the check is live)');
   assert.strictEqual(run('./deep.md').length, 0, 'a target nested past the cap is not parsed, so nothing is reported against it');
 });
 test('16e E: a target exactly AT the depth cap is still parsed (the guard is the same strict greater-than the primary doc uses)', (t) => {
   const dir = linkFixture(t, { 'edge.md': '# Edge\n\n' + '>'.repeat(200) + ' x\n' });
-  const f = checkDocument('# Main\n\n[d](./edge.md#nope)\n', { filePath: path.join(dir, 'main.md') }).filter((x) => x.check === 'anchor-missing');
+  const f = checkDocument('# Main\n\n[d](./edge.md#nope)\n', { filePath: path.join(dir, 'main.md'), root: dir }).filter((x) => x.check === 'anchor-missing');
   assert.strictEqual(f.length, 1, 'depth 200 is not over the cap of 200');
 });
 // 16e bounce 2 (CodeRabbit t127, the house rule testing.md Determinism: no real clock in a unit test): the timing leg that stood here asserted a wall-clock bound and
@@ -409,6 +555,34 @@ test('16e E: a target exactly AT the depth cap is still parsed (the guard is the
 // that took 5.6 s to parse) as a second fixture and asserts the same clockless outcome: the target is left unchecked, so nothing is reported against it.
 test('16e E: a hostile 16000-marker linked target is left unchecked, so nothing is reported against it (no clock)', (t) => {
   const dir = linkFixture(t, { 'hostile.md': '# Hostile\n\n' + NEST(16000) + 'x\n' });
-  const f = checkDocument('# Main\n\n[d](./hostile.md#nope)\n', { filePath: path.join(dir, 'main.md') }).filter((x) => x.check === 'anchor-missing');
+  const f = checkDocument('# Main\n\n[d](./hostile.md#nope)\n', { filePath: path.join(dir, 'main.md'), root: dir }).filter((x) => x.check === 'anchor-missing');
   assert.strictEqual(f.length, 0, 'a target nested past the cap is not parsed, so no anchor-missing is reported against it');
+});
+
+// 29a P1: a backtick fence opener whose info string holds a backtick is not a fence (the parser's own rule), so the nesting guard counts its lines.
+test('a backtick opener whose info holds a backtick does not hide 16384 nested quote markers: one doc-too-nested within 100 ms (best of 3)', () => {
+  const src = '``` `\n' + '> '.repeat(16384) + 'x\n';
+  const times = [];
+  let found = [];
+  for (let i = 0; i < 3; i++) {
+    const t0 = process.hrtime.bigint();
+    found = checkDocument(src).filter((f) => f.check === 'doc-too-nested');
+    times.push(Number(process.hrtime.bigint() - t0) / 1e6);
+  }
+  assert.strictEqual(found.length, 1);
+  assert.ok(Math.min(...times) < 100, `best of 3 = ${Math.min(...times).toFixed(1)} ms, budget 100 ms`);
+});
+
+// 29c CodeRabbit t225 F1/F7: a CRLF document keeps the \r on every line, and the fence opener must still be read as an opener.
+test('a CRLF fenced block holding 201 nested quote markers is code, not a nest: no doc-too-nested, and the bare URL after it is still reported', () => {
+  const src = ['```', '> '.repeat(201), '```', '', 'see https://example.com/page', ''].join('\r\n');
+  const findings = checkDocument(src);
+  assert.strictEqual(findings.some((f) => f.check === 'doc-too-nested'), false, 'a CRLF fence opener was missed, so its contents were counted as nested quote markers');
+  assert.strictEqual(findings.some((f) => f.check === 'bare-url'), true, 'the bare URL after the fence was hidden by the false doc-too-nested');
+});
+
+// 29c r32 L3: a CR inside a fence-like line is not the end of its line, so the line is not a fence opener (the parser's own rule). The 201 quote markers after it still nest.
+test('a CR inside a fence-like line does not open a fence, so 201 nested quote markers after it still give doc-too-nested', () => {
+  const findings = checkDocument('```js\rx\n' + '> '.repeat(201) + 'x\n```\n');
+  assert.strictEqual(findings.filter((f) => f.check === 'doc-too-nested').length, 1);
 });

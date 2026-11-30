@@ -1,3 +1,4 @@
+// Canon template: .github templates/overlay-coal-skill/scripts/configure.mjs (the {{TOOL}} template at f1c9a4d). This room's file holds its own keys and flags.
 // CoalLedger configurator — edit .coalledger.json from the command line.
 // Flags, parsing, validation, and help all come from one table
 // (scripts/lib/config-schema.mjs, shared with verify.mjs): a key added there
@@ -43,7 +44,84 @@ import { fileURLToPath } from 'url';
 import { CONFIG_SCHEMA, validateValue } from './lib/config-schema.mjs';
 import { parseJsonc } from './lib/jsonc.mjs';
 import { findProjectRoot, projectConfigPath, ownDirDefault, globalConfigPath } from './lib/config-load.mjs';
-import { readRepoFileBounded, writeRepoFile, RepoWriteRefused, MAX_CONFIG_BYTES } from './lib/repo-fs.mjs';
+import { readRepoFileBounded, readRepoFileOutcome, readOnlyRefusal, writeRepoFile, mkdirRepoParents, MAX_CONFIG_BYTES } from './lib/repo-fs.mjs';
+import { spawnSync } from 'child_process';
+import { gitEnv } from './lib/git-env.mjs';
+
+// BB-533 (29mh, the form of CoalFace 3552d9f): whether git's index tracks the legacy file. GIT_* is stripped from the child
+// environment and the probe has a timeout. No git on the machine means not tracked, and the tracked line is then absent.
+function trackedByGit(file, root) {
+  // gitEnv strips the whole GIT_* family and sets a ceiling: git may look at the project root, never above its parent.
+  try {
+    const r = spawnSync('git', ['ls-files', '--error-unmatch', '--', path.basename(file)], { cwd: path.dirname(file), env: gitEnv(path.dirname(root)), encoding: 'utf8', timeout: 10000 });
+    return r.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+// BB-533 (29mh, the form of CoalFace 3552d9f): the legacy file is moved aside, never removed. Called after the new home is
+// written. ONE rename is the only call that touches the legacy name; the backup is then read back and compared with the text
+// the seeding read took (`snapshot`, before the BOM strip; null when that read did not take the file in full). A failed
+// rename is reported and the file is kept only where an lstat still shows it. STATED LIMITS: the "earlier backup" word is one
+// step stale (the lstat comes just before the rename, and the rename is what replaces a file); a change made after the
+// read-back is not seen; a file held open by another process across the rename is reported by the compare, not prevented.
+function moveLegacyAside(legacy, writePath, root, snapshot) {
+  const bak = `${legacy}.bak`;
+  if (snapshot === null) {
+    process.exitCode = 1;
+    console.error(`Warning: the legacy config ${legacy} could not be read in full, so it was not moved aside. The new config at ${writePath} does not include its settings; merge them by hand, then move ${legacy} aside yourself.`);
+    return;
+  }
+  let st = null;
+  try { st = fs.lstatSync(legacy); } catch { /* absent: the rename below reports it */ }
+  if (st && st.isSymbolicLink()) {
+    process.exitCode = 1;
+    console.error(`Warning: the legacy config ${legacy} is a link, not a file; it was kept. The new config at ${writePath} is written. Remove the link by hand once it is no longer needed.`);
+    return;
+  }
+  const tracked = trackedByGit(legacy, root);
+  let replaced = false;
+  try { fs.lstatSync(bak); replaced = true; } catch { /* no earlier backup */ }
+  // 29np (BB-533, main's ruling 6): the mode is read BEFORE the rename, since the legacy name is gone after it. The room's one write-bit
+  // test answers (readOnlyRefusal, repo-fs.mjs); the link case returned above, so st is a plain entry here or null (absent).
+  const wasReadOnly = st !== null && readOnlyRefusal(legacy) !== null;
+  try {
+    fs.renameSync(legacy, bak);
+  } catch (e) {
+    const why = e.code || e.message;
+    let stillThere = false;
+    try { fs.lstatSync(legacy); stillThere = true; } catch { /* gone */ }
+    process.exitCode = 1;
+    if (stillThere) console.error(`Warning: the legacy config ${legacy} was kept: it could not be moved aside (${why}). The new config at ${writePath} is written; move ${legacy} aside by hand once it is no longer needed.`);
+    else console.error(`Warning: the legacy config ${legacy} was not moved: it is not at its name any more (${why}). The new config at ${writePath} is written.`);
+    return;
+  }
+  let back = null;
+  try { back = readRepoFileBounded(bak, root, MAX_CONFIG_BYTES); } catch { back = null; }
+  if (back === null) {
+    process.exitCode = 1;
+    console.error(`Warning: the backup ${bak} could not be read back, so it was not checked against what was migrated. The old settings are in it, and the new config at ${writePath} is written.`);
+    return;
+  }
+  if (back !== snapshot) {
+    process.exitCode = 1;
+    console.error(`Warning: ${legacy} changed while migrating: the backup ${bak} holds a change the new config at ${writePath} does not include; merge it by hand, then delete the backup.`);
+    return;
+  }
+  console.log(`Migrated the project config to ${writePath}; the old file is kept as ${bak}${wasReadOnly ? ', read-only as it was' : ''} ${replaced ? '(replaced an earlier backup)' : '(no earlier backup)'}.`);
+  if (tracked) console.log(`${legacy} is tracked by git: commit its removal (git add -A -- ${legacy}). ${bak} is untracked and yours to keep or delete.`);
+}
+
+// T-74 (29qx): a write target must be absent or a plain file. readOnlyRefusal (repo-fs.mjs) knows only the write bit, so it passed a folder or a
+// link at the backup target, and the run overwrote the malformed config without its backup. A link is a symlink under lstat, so it is refused
+// by the same non-file test. repo-fs.mjs is copied into plugin/, so the check lives here, in the one caller that needs it (configure.mjs is not shipped).
+function targetRefusal(target) {
+  let st;
+  try { st = fs.lstatSync(target); } catch { return readOnlyRefusal(target); }
+  if (!st.isFile()) return `${target}: is not a plain file (a folder, a link or another non-file); nothing was written -- move it aside and run again`;
+  return readOnlyRefusal(target);
+}
 
 function printHelp() {
   const lines = [
@@ -187,8 +265,24 @@ function main() {
   // containment, matching config-load.mjs's own readJsonc); root=projectRoot for the
   // project file (must resolve inside the project).
   const readRoot = isGlobal ? null : projectRoot;
-  let rawConfig = readRepoFileBounded(readPath, readRoot, MAX_CONFIG_BYTES);
+  // 29kz (T-59) / BB-533: a LEGACY file is read through one descriptor; its text is the snapshot the backup is compared with
+  // after the move. Taken before the BOM strip, so the compare is like with like.
+  // 29mo (T-69): only "no file" (ENOENT) is an empty config. A file that EXISTS and cannot be read is a refusal here, before anything is
+  // written: the run names the file and the code and exits 1, and the file, the new home and any .bak are left as they were.
+  const readOut = readRepoFileOutcome(readPath, readRoot, MAX_CONFIG_BYTES);
+  if (readOut.status === 'refused') {
+    // An over-bound file keeps its own wording: it is a file the run does not read, so it is not moved or changed (the legacy move named it so before 29mo).
+    const advice = readOut.code === 'ECONFIGTOOLARGE' ? `the file is over the ${MAX_CONFIG_BYTES}-byte read bound, so it was not moved or changed`
+      : readOut.phase === 'inspect' ? 'check that the file is reachable and run again' : '';
+    const why = readOut.phase === 'inspect' ? `could not be inspected (${readOut.code})` : `could not be read (${readOut.code})`;
+    console.error(`FAIL ${readPath}: ${why}; nothing was written${advice ? ` -- ${advice}` : ''}`);
+    process.exitCode = 1;
+    return;
+  }
+  const legacySnapshot = migrating && readOut.status === 'ok' ? { text: readOut.text } : null;
+  let rawConfig = readOut.status === 'ok' ? readOut.text : null;
   if (rawConfig !== null && rawConfig.charCodeAt(0) === 0xfeff) rawConfig = rawConfig.slice(1);
+  let malformed = false; // 29mo (T-70): the malformed backup is written below, after every target is checked, never here
   if (rawConfig !== null) {
     try {
       hadComments = rawConfig.includes('//');
@@ -208,26 +302,10 @@ function main() {
         throw new Error('top-level config value is not a JSON object');
       }
       cfg = parsed;
-    } catch (e) {
-      // Fail loud (scripts-quality §1): a malformed config we silently overwrite is a
-      // partial failure the user must notice — flag the non-zero exit even though the
-      // run continues from defaults (the old config is backed up where possible).
-      process.exitCode = 1;
-      try {
-        // CWK-137: the .bak is written FROM THE BYTES ALREADY READ (rawConfig, via the
-        // bounded reader above), through the SAME contained writer the real config
-        // write uses below — never `fs.copyFileSync(readPath, readPath + '.bak')`,
-        // which re-opens readPath and would copy a SYMLINK TARGET's bytes into the
-        // backup (CoalMine's PoC-3: a `.bak` that way held `SECRET_TOKEN`). The target
-        // readPath itself is still refused the same way any other write target is —
-        // writeRepoFile throws on an existing symlink/non-file there, same as the real
-        // config write.
-        writeRepoFile(readPath + '.bak', rawConfig, readRoot);
-        console.warn(`Warning: existing config is malformed — backed it up to ${readPath}.bak and rebuilding.`);
-      } catch (bakErr) {
-        if (bakErr instanceof RepoWriteRefused) console.warn(`Warning: existing config is malformed, and its backup was refused (${bakErr.message}). Overwriting without a backup.`);
-        else console.warn('Warning: existing config is malformed. Overwriting.');
-      }
+    } catch {
+      // Fail loud (scripts-quality §1): a malformed config we silently overwrite is a partial failure the user must notice. The backup
+      // and the non-zero exit are written below, once every target of this run has been checked (29mo, T-70).
+      malformed = true;
     }
   }
 
@@ -255,8 +333,44 @@ function main() {
     cfg[spec.key] = parsed.value;
   }
 
+  // 29mo (T-70): every target this run will write is checked BEFORE the first write. A read-only config, a read-only malformed backup
+  // and a read-only migration backup each refuse the run by name, and then nothing is written at all (no new home, no .bak, no temp).
+  const backupPath = `${readPath}.bak`;
+  const targets = [];
+  if (migrating || malformed) targets.push(backupPath);
+  targets.push(writePath);
+  for (const target of new Set(targets)) {
+    const refusal = targetRefusal(target);
+    if (refusal !== null) {
+      console.error(`FAIL ${refusal}`);
+      process.exitCode = 1;
+      return;
+    }
+  }
+  if (malformed) {
+    // Fail loud: a malformed config the run overwrites is a partial failure the user must notice, so the exit code is set even though the
+    // run continues from defaults (the old config is backed up where possible).
+    process.exitCode = 1;
+    try {
+      // CWK-137: the .bak is written FROM THE BYTES ALREADY READ (rawConfig, via the bounded reader above), through the SAME contained
+      // writer the real config write uses below — never `fs.copyFileSync(readPath, readPath + '.bak')`, which re-opens readPath and would
+      // copy a SYMLINK TARGET's bytes into the backup (CoalMine's PoC-3: a `.bak` that way held `SECRET_TOKEN`). The target readPath
+      // itself is still refused the same way any other write target is — writeRepoFile throws on an existing symlink/non-file there.
+      writeRepoFile(backupPath, rawConfig, readRoot);
+      console.warn(`Warning: existing config is malformed — backed it up to ${backupPath} and rebuilding.`);
+    } catch (bakErr) {
+      // T-74 (29qx): a backup that cannot be written stops the rebuild, so the malformed config is never overwritten without its backup. The
+      // pre-write check (targetRefusal) refuses a folder or a link at this target first; this branch is reached only by a race or an I/O error.
+      console.error(`FAIL ${bakErr.message}; nothing was written`);
+      return;
+    }
+  }
+
   try {
-    fs.mkdirSync(path.dirname(writePath), { recursive: true });
+    // 16f A (CWK2-042): the folder is made only after the chain from the project root is judged (a refused target makes nothing); writeRoot is null for the home file.
+    // Named divergence (29v): the --global write has no containment root by design: its path is globalConfigPath(), chosen by the user's flag and CLAUDE_CONFIG_DIR, never by a repository, and writeRepoFile still refuses an existing link or non-file at that target.
+    const writeRoot = isGlobal ? null : projectRoot;
+    mkdirRepoParents(path.dirname(writePath), writeRoot);
     // CWK-137: a plain fs.writeFileSync FOLLOWS a symlink at the destination
     // (node/runtime.md §5) -- a repo-planted symlink at writePath would have written
     // this config's JSON into whatever it points at (CoalMine's PoC-2 class:
@@ -265,17 +379,14 @@ function main() {
     // replaces via temp+rename, which swaps the directory entry rather than writing
     // through it. writeRoot mirrors readRoot: null for the global (home) file, the
     // project root otherwise.
-    const writeRoot = isGlobal ? null : projectRoot;
     writeRepoFile(writePath, JSON.stringify(cfg, null, 2) + '\n', writeRoot);
-    // Move-on-CONFIG-WRITE-only (no-old-version-leftover): the legacy root
-    // file is removed only AFTER the new-home write above succeeded, and only
-    // when this write actually migrated it (readPath was the legacy file and
-    // writePath moved away from it). Best-effort — a failed delete here still
-    // leaves a correctly-written new config; the stray legacy file is simply
-    // not cleaned up this run.
+    // BB-533 (29mh): the legacy root file is never removed. It is moved aside
+    // AFTER the new-home write above succeeded, and only when this write
+    // actually migrated it (readPath was the legacy file and writePath moved
+    // away from it): one rename to `<legacy>.bak`, then a read-back compare.
+    // Nothing is decided at one moment and destroyed at a later one.
     if (migrating && writePath !== readPath) {
-      try { fs.rmSync(readPath, { force: true }); } catch {}
-      console.log(`Migrated the project config from ${readPath} to ${writePath}.`);
+      moveLegacyAside(readPath, writePath, readRoot, legacySnapshot === null ? null : legacySnapshot.text);
     }
     if (hadComments) {
       console.warn('Note: inline comments were stripped (this tool writes plain JSON). Every key stays documented in platform-configs/.coalledger.json.');

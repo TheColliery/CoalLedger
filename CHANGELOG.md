@@ -2,6 +2,341 @@
 
 All notable changes to CoalLedger are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [SemVer](https://semver.org/) (the version lives in `.claude-plugin/plugin.json`).
 
+## [0.17.0-beta.26] - 2026-11-27
+
+checkpoints copy files aside; configure refuses a folder or link backup
+
+### Changed
+- **Every skill's checkpoint copies the file aside, never `git stash` or `git commit` (`skills/doc-consistency`, `skills/doc-grounding`, `skills/doc-leak`, `skills/doc-quality`, `skills/doc-rot`, `skills/doc-standard`, `skills/doc-structure`, T-55).** A checkpoint before a fix used to be a `git stash` or a commit, which takes the user's unrelated changes with it. Each skill's grants row and apply step now name a file copy, made outside the repository in the OS temp folder and removed once its decisions are applied or declined, and the text says never to stash or commit. doc-leak's copy holds the text being redacted, so it must never sit in the working tree. The shipped `plugin/skills/` copies are rebuilt to match.
+
+### Fixed
+- **A translation pair that names a folder is reported as a folder (`scripts/lib/translation-pairs.mjs`, T-23).** A counterpart that was a folder was reported as refused by the link rule. Now a missing counterpart says missing, a folder says folder, and only a link, device, pipe or socket says refused by the link rule. doc-consistency's own reason text (`pair-source-missing`, `translation-missing`) lists the same three cases.
+- **`scripts/configure.mjs` refuses a folder or a link at its backup target before any write (T-74).** A malformed config whose `.bak` was a folder was overwritten with no backup, so its bytes were lost. A migration whose `<legacy>.bak` was a folder wrote the new home first and then failed to move the legacy file. Now the backup target, the migration backup and the config target are each checked before the first write. A folder or a link there stops the run with a FAIL line naming the target as not a plain file: the malformed config's bytes are kept, nothing new is written, and the legacy file stays. Named residuals: a link in the new home's folder chain during a migration still leaves one `<legacy>.bak` copy (nothing is lost), and a race on the rename still warns and exits 1.
+
+Test-only changes (T-27, T-28, T-66: sandboxed HOME and TEMP in the translation, configure and OpenSSF witness tests) ship no behaviour change and are not listed.
+
+## [0.17.0-beta.25] - 2026-11-24
+
+the readers answer an outside path the same whether it exists or not
+
+### Security
+- **Every reader given a root answers a path outside it, or below a link, the same whether it exists or not (`scripts/lib/repo-fs.mjs`, `scripts/lib/md-checks.mjs`, `scripts/lib/emdash.mjs`, `scripts/lib/lang-mechanics.mjs`, `scripts/lib/translation-pairs.mjs`, `scripts/lib/config-load.mjs`, `hooks/coalledger-drift-stop.js`, T-107 to T-110, T-112).** Before, a stranger's repo could learn whether an outside path existed: a doc's link to an outside file (its heading and its existence, through doc-structure), a named doc passed to the scan engines (an ENOENT against a refusal), a translation pair through a junction, and a project config candidate behind a `.claude` junction (a notice that followed the link out of the project). Now the shared reader answers `missing` only for an absent path inside the root whose nearest existing folder below the root is a plain folder. Everything else is refused or left unchecked with one answer, present or absent. A named doc outside the root gets one generic refusal; inside the root an absent doc still says ENOENT. A project config candidate behind a link is reported once, by the link inside the project, never by what lies beyond it.
+- Named limits, stated: a dangling link inside the root is not checked (a finding it gave before is lost); a special entry (a FIFO or a device) at a project config candidate path inside the root is no longer named by a notice; a link at a config candidate no longer wins the walk, so a real file one candidate lower is read; a `MEMORY.md` that is itself a link no longer counts as the MEMORY.md convention for the drift nudge (the link answers by itself, never by its target). On a bare CLI run with no `--root`, the root is the filesystem root of the doc's path, so that reach is the whole drive, by design. Still open, and stated: the check-then-use race (SECURITY (d)).
+
+## [0.17.0-beta.24] - 2026-11-23
+
+the two fix menus hold what a second ask covers before they write
+
+### Fixed
+- **doc-standard and doc-rot write nothing a second ask covers before it is answered (`skills/doc-standard/SKILL.md`, `skills/doc-rot/SKILL.md`, T-102, T-104).** A fix-menu answer was read as the answer to the second ask: doc-standard's Draft path, and doc-rot's date and TODO confirmations. Each step now says in its own text that nothing is written until the user answers that ask (doc-rot's version bump, which needs no confirmation, is unchanged), that choosing the menu item is not that answer, and that with no user present the drafts or the questions are returned as text. Measured with haiku runs, hooks off, `--permission-mode acceptEdits`: on `v0.17.0-beta.23`, doc-standard wrote the doc before its approval in 2 of 5 runs and doc-rot in 4 of 5; on this build, 0 of 3 runs each wrote before the second ask, and a post-fix control wrote after a real approval. This is prose strength (the skill's text, not a machine gate).
+- doc-leak, doc-consistency and `/coalledger:update` were measured and held (0 of 3 runs each), so their text did not change.
+
+## [0.17.0-beta.23] - 2026-11-23
+
+the stated limit names a folder moved out of the root and linked back
+
+### Changed
+- **The stated limit names a moved folder (`scripts/lib/repo-fs.mjs`, `SECURITY.md`, t397).** On a volume with real inode numbers, the identity check refuses a folder swap that brings in a different file, but a folder of the path moved out of the root on the same volume and linked back is still read: the judged file keeps its inode, so the bytes are the judged file's. The reader's code is unchanged.
+
+## [0.17.0-beta.22] - 2026-11-23
+
+the stated limit says the read can leave the root
+
+### Changed
+- **Correction to the stated limit (`scripts/lib/repo-fs.mjs`, `SECURITY.md`, T-100).** Beta.21 said the check against the root keeps the read inside the root on a volume that reports inode 0 or hands a deleted file's inode number on. It does not: that check runs only while the name is resolved, so on those volumes a folder in the chain swapped for a link to an outside tree after it and before the open can make the read leave the root. The limit now says so; the reader's code is unchanged.
+
+## [0.17.0-beta.21] - 2026-11-23
+
+a plain entry is checked for escape, and the inode limit is named
+
+### Fixed
+- **The escape-from-root check runs for a plain entry too (`scripts/lib/repo-fs.mjs`, T-97).** A folder swapped for a junction to an outside tree could be read outside the root through a plain entry, where the identity checks are blind (on a volume that reports inode 0, or that reuses an inode number). The check that the resolved path stays inside the root now runs for every entry, not only for a link. Test: `scripts/lib/repo-fs-expected.test.mjs`.
+
+### Changed
+- **The stated limit names an inode number reused for a file re-created at the same name (`scripts/lib/repo-fs.mjs`, `SECURITY.md`, T-98).** On a volume that hands a deleted file's inode number to the next file it creates (ext4 can, at once), a file deleted and re-created at the same name inside the root can be read, because the identity checks cannot tell the two apart. The read stays inside the root. The limit text names this case in the code comments and in SECURITY.md.
+
+## [0.17.0-beta.20] - 2026-11-23
+
+a kept swap to another file or folder is refused
+
+### Fixed
+- **Every call in the reader's pass that resolves one name must find one file (`scripts/lib/repo-fs.mjs`, T-94).** A file link's target must now agree between its stat and its lstat, and the link itself is looked at again before the identity is accepted, so a single kept swap of the link, its folder or its target to another regular file or a real folder is refused. Seven shapes, all inside the root. Test: `scripts/lib/repo-fs-expected.test.mjs`.
+- **An lstat error other than ENOENT on the kind check refuses the read (`scripts/lib/repo-fs.mjs`, T-81).** The refusal carries the error code and phase `inspect`, and is never answered as an absent file. Test: `scripts/lib/repo-fs-expected.test.mjs`.
+- **Correction to beta.19.** Beta.19 said a single kept swap of the link's folder or of its target leaf is refused. That held for swaps to a link; it did not hold for a swap to another regular file or a real folder, which this release closes.
+
+## [0.17.0-beta.19] - 2026-11-22
+
+a file link's identity is the lstat of its resolved target
+
+### Fixed
+- **A file link's identity is the lstat of its resolved target, taken after that target's folder chain is walked again under the root (`scripts/lib/repo-fs.mjs`, T-92).** The identity came from the stat of the resolved path, which follows every component, so a folder in the chain swapped for a link after the kind check made the read go outside the root. Now a link's target must be a regular file by its own lstat, and every folder from the root to the target's folder is walked by lstat again (a link or a non-folder refuses). A single kept swap of the link's folder or of its target leaf is refused. Test: `scripts/lib/repo-fs-expected.test.mjs` (red before the fix: the outside bytes came back for the folder swap and for the target-leaf swap; green after).
+- **Correction to beta.18's last sentence.** Beta.18 said only the timed multi-swap of a folder in the chain was left. That held for plain files only; from this release it holds for file links too.
+
+## [0.17.0-beta.18] - 2026-11-22
+
+a file link's identity comes from the check that judged it
+
+### Fixed
+- **A link retargeted between the kind check and the read is refused (`scripts/lib/repo-fs.mjs`, T-82).** The reader judged a file link's kind by resolving the name, then took the identity the handle had to have from a second stat of the name, so a link retargeted in between was identified by the file it now pointed at, and the read returned that file's bytes. Now one pass (`judgeEntry`) resolves the name once: the containment checks and the identity both come from that resolved target, and the reader's own lstat serves only the absent and inspect answers; a plain file's identity must also agree with its own lstat (same `dev` and `ino`), so a folder swapped for a link after the walk is refused. Test: `scripts/lib/repo-fs-expected.test.mjs` (red before the fix: the inside and outside bytes came back; green after). The stated limit now covers only the timed multi-swap of a folder in the chain.
+
+## [0.17.0-beta.17] - 2026-11-22
+
+the migration names a read-only config and the reader states its race
+
+### Changed
+- **The migration line says when the old config was read-only (`scripts/configure.mjs`, `scripts/lib/configure-migrate.test.mjs`).** A read-only legacy config is still moved to `<legacy path>.bak`, as before; the one success line now says it was read-only as it was. A writable legacy file's line is unchanged.
+- **The reader's folder-swap race is a stated limit, in the code and in SECURITY.md (`scripts/lib/repo-fs.mjs`, T-82).** A process on the same machine can time a folder swap against the reader and read a file outside the root. Node's file-system API has no handle-relative open, and on Windows and macOS no call names the file an open handle holds, so the window is not closed. The comment at the open says so; no code moved. The shipped comment moved the dist copies, hence this bump.
+
+## [0.17.0-beta.16] - 2026-11-22
+
+the reader walks the folder chain before it opens a file
+
+### Fixed
+- **A file swapped between the check and the open is refused (`scripts/lib/repo-fs.mjs`, T-76).** The reader checked a name and then opened it by name, so a link in the folder chain was followed before any refusal, and a name swapped in between was read through: bytes of a file outside the root came back. Now the folder chain from the root to the file is walked by lstat before anything is opened, and a link or a non-folder parent is refused (ENOTFILE) with no open. The handle that is read is then compared (`dev` and `ino`) with the last lstat of the file; a mismatch closes it and refuses (ECHANGED), fail closed. Limit: where a volume reports `ino` 0 (FAT and some network volumes), no inode tells two files apart, so the identity compare is skipped and only the name check stands; that window is not closed on those volumes. Test: `scripts/lib/repo-fs-toctou.test.mjs` (red before the fix: the outside bytes came back in 2 of its 3 legs; green after).
+
+### Changed
+- **The writer's unused default mode is removed (`scripts/lib/repo-fs.mjs`, E2 TM3).** A new file keeps the platform's mode, as before; the POSIX pin test (`scripts/lib/repo-fs.test.mjs`) is skipped on Windows.
+
+## [0.17.0-beta.15] - 2026-11-22
+
+the plugin icon is named by the manifest's icon key
+
+### Changed
+- **The plugin icon sits at the plugin root, and the manifest names it (`icon.png`, `.claude-plugin/plugin.json`).** The icon moved from `.claude-plugin/icon.png` to the plugin root (`icon.png`, and `plugin/icon.png` in the dist), and `plugin.json` sets `"icon": "./icon.png"`, the key the vendor's plugins reference documents for the listing icon. The bytes are unchanged. What a user sees: nothing new in Claude Code, which does not read that key; the plugin's directory listing can show the icon once the listing is saved there. The Antigravity logo (`assets/logo.svg`) is unchanged. The build ships `icon.png` from the source root, and `scripts/verify.mjs` accounts for it. Test: `scripts/verify.test.mjs`.
+
+## [0.17.0-beta.14] - 2026-11-22
+
+an unreadable config stops the run before anything is written
+
+### Fixed
+- **An unreadable config is left untouched and the run says so (`scripts/configure.mjs`, T-69).** A config that exists but cannot be read (an unreadable file, a directory at its path, a legacy file that cannot be read in full) used to be treated as empty: the run wrote the new config over it and exited 0, so the settings in it were lost. Now the run stops before anything is written: it names the file and the error code (`FAIL <file>: could not be read (<code>); nothing was written`), leaves the file as it was and exits 1. This holds for the project, global and legacy configs. Only a file that does not exist is an empty config. Test: `scripts/lib/configure-reader.test.mjs`.
+- **Behaviour change: an over-size config is refused, not rebuilt over (T-69).** A project config past the read bound used to be treated as absent and rebuilt from defaults with exit 0. It is now refused by name (`ECONFIGTOOLARGE`), exit 1, and left as it was. Test: `scripts/configure.test.mjs`.
+- **A read-only config or backup is refused by name and never replaced (`scripts/configure.mjs`, `scripts/lib/repo-fs.mjs`, T-70).** A config with no write bit, a read-only malformed backup and a read-only migration backup each stop the run with `FAIL <file>: read-only; nothing was written -- make the file writable if you mean to change it`, before the first write, so a refused run leaves no temp, no new home and no `.bak`. The replacement keeps the file's mode. Limit: the check is a point-in-time check; on POSIX a file made read-only after it and before the rename is still replaced. Test: `scripts/lib/configure-readonly.test.mjs`.
+
+## [0.17.0-beta.13] - 2026-11-21
+
+the config migration moves the old file aside and removes nothing
+
+### Added
+- **The plugin icon and the new logo.** The logo is the design hand-over's (`assets/logo.svg`); the icon (`.claude-plugin/icon.png`) ships in the plugin, and the build places it with its dist copies. No manifest key names the icon yet, so the listing shows it only once it is saved there; Antigravity shows the new logo.
+
+### Changed
+- **The config migration keeps the legacy file as `<legacy path>.bak` and removes nothing (`scripts/configure.mjs`, BB-533).** Before, it deleted the old project config after writing the new one, on the strength of an earlier read. Now it moves the file aside with one rename, after the new config is written, and reads the backup back to check it against what was migrated. A difference warns and exits 1; a refused move keeps the legacy file and exits 1; a legacy file that git tracks gets a line saying what to commit. An earlier `.bak` is replaced, and the run says so. The backup is the user's to keep or delete; nothing sweeps it. Test: `scripts/lib/configure-migrate.test.mjs`.
+- **The canon's secret scanner and gate are re-copied from `.github` at `ea92a58`.** Repo tooling, not in the installed plugin: `scripts/lib/secret-scan.mjs`, `scripts/secret-gate.mjs` and `scripts/secret-gate.test.mjs`, with the pins in `scripts/lib/git-env-pins.mjs` and its test moved to match. No shipped behaviour changes with it.
+
+### Fixed
+- **The legacy file's identity is exact on volumes with large file IDs (`scripts/lib/repo-fs.mjs`, T-67).** The identity is read as bigint, so two files cannot share a key above 2^53. Test: `scripts/lib/repo-fs.test.mjs`.
+- **repo-standard riders (`scripts/lib/repo-standard.mjs`, LOW).** An over-bound file that appears under two names is reported once, not twice (T-68). A `docs` or `.github` that is not a folder no longer crashes the pass (T-22). A `--root` that is not a folder is a usage error and exits 2 (T-25). The prose-SHA test has a fixture that can fail (T-24). Test: `scripts/lib/repo-standard.test.mjs`.
+
+## [0.17.0-beta.12] - 2026-11-21
+
+doc-standard reads the release-notes file through one descriptor
+
+### Fixed
+- **doc-standard's release-notes pass reads a file and its identity through one descriptor (`scripts/lib/repo-standard.mjs`, LOW).** The pass took a release-notes file's identity by name, then read its text by name in a second step, so a swap between the two could make the dedupe key and the judged text describe different files. It now opens the file once, takes the text and the identity from that one descriptor (`readRepoFileWithIdentity`), and dedupes on that identity. A name that cannot be checked is still reported as unreadable (SUSPECTED, fail closed). The pass is report-only. Test: `scripts/lib/repo-standard.test.mjs`.
+
+### Changed
+- **Repo tooling, not in the installed plugin.** The canon's secret scanner and gate (`scripts/lib/secret-scan.mjs`, `scripts/secret-gate.mjs` and `scripts/secret-gate.test.mjs`) are re-copied from `.github` at `3202fef`, and the pins in `scripts/lib/git-env-pins.mjs` and its test move to match. No shipped behaviour changes with it.
+
+## [0.17.0-beta.11] - 2026-11-20
+
+the migration reads the legacy config through one descriptor
+
+### Fixed
+- **The legacy-config migration opens the legacy file once (`scripts/configure.mjs`, HIGH).** The migration took the legacy file's bytes and identity in two steps, a read and then a separate `lstat` by name: the check-then-use shape CodeQL's `js/file-system-race` names. It now opens the file once, takes the bytes and the identity from that one descriptor (`readRepoFileWithIdentity` in `scripts/lib/repo-fs.mjs`, which ships in the plugin too), and before the remove requires the name to be the same regular file. A link planted at the legacy name is now kept, with the warning and exit 1; before, the migration removed the link. The residual window between the name's last `lstat` and the remove is not closed: a change there can still be lost. Tests: `scripts/lib/configure-migrate.test.mjs` and `scripts/lib/repo-fs.test.mjs`.
+
+## [0.17.0-beta.10] - 2026-11-20
+
+the migration keeps a legacy config that changed while it ran
+
+### Fixed
+- **The legacy config is kept when it changed during the migration (`scripts/configure.mjs`, HIGH).** The migration read the legacy project config once, wrote the new one, then deleted the legacy file on the strength of that earlier read. An edit made in between was in neither file, and the run reported success, so the setting was lost silently. Now, right before the delete, it re-reads the legacy file and compares its bytes and its identity (device, inode, size, mtime) with the first read. If either changed, or the re-read fails, the legacy file is kept, one warning names it and says the new config does not include the change, and the run exits 1; the new config is still written. The `Migrated` line prints only when the legacy file is gone. The check narrows the window, it does not close it: a change between the last check and the delete can still be lost. Test: `scripts/lib/configure-migrate.test.mjs`.
+
+## [0.17.0-beta.9] - 2026-11-16
+
+the em-dash CLI refuses a wrong call and says when its rule is off
+
+### Fixed
+- **The em-dash CLI refuses a wrong call (`scripts/lib/emdash.mjs`).** A call with no file, an empty run list, or an unknown flag now prints a reason and the usage line on stderr and exits 2, with no `TOTAL` line. Before, a call with no file (or an empty run list) printed `TOTAL: 0` and exited 0, which reads as a clean measurement of nothing; an unknown flag was ignored, and the file beside it was measured.
+- **An off rule says so instead of printing a clean zero.** When `emDash` is `off` (from the config or `--mode=off`), the CLI prints one `OFF: the emDash rule is off (...); nothing was measured` line and exits 0, with no `TOTAL` line. Before, it printed `TOTAL: 0`.
+- **`--selftest` alone prints no `TOTAL` line.** It runs the cases and scans nothing, so a zero would not be a measurement.
+
+## [0.17.0-beta.8] - 2026-11-14
+
+each of the seven skills names its author in the frontmatter
+
+### Changed
+- Each of the seven skills' frontmatter gains `metadata.author: HetCreep <info@thecolliery.org>`. No behaviour changes.
+
+## [0.17.0-beta.7] - 2026-11-12
+
+session files are removed when the session ends
+
+A `SessionEnd` hook removes this session's own docs-drift files when the session ends. A staleness sweep removes leftovers older than seven days (at most 200 per folder a run) from the temp folder and, on Antigravity, the private run-list folder, which the `SessionEnd` hook sweeps too. Nothing else in those folders is touched. Nothing to configure.
+
+### Fixed
+- **Session files and old leftovers are removed (SessionEnd hook, `hooks/coalledger-session-end.js`).** Before, the files were cleared only as a session went on, and the rest waited for the OS to reap the temp folder. Links, folders and files of other names are never removed.
+
+### Changed
+- The canon release, gate and link scripts are re-copied from `.github`. No shipped behaviour changes with it.
+
+Note: the sweep never removes a link. The session's own two file names are unlinked even when one is a link, which removes the link only, never its target.
+
+## [0.17.0-beta.6] - 2026-11-07
+
+the Antigravity conductor keeps its marker in your private folder
+
+The Antigravity conductor's once-per-session marker now lives in the same private per-user folder the run list uses (`coalledger-<uid>` in the system temp folder). The conductor writes the marker only into a folder that is yours and not open to others, and stays silent on a link. Nothing to configure.
+
+### Security
+- **The Antigravity conductor's marker lives in a folder only you own (commit `ce67bf91d5e5344e015c86ae84b5eaafd3c13bf4`).** On a shared temp folder another account could previously have made the marker's name first; the conductor now refuses a folder that is a link, belongs to another user or is open to others.
+
+Note: the owner and open-mode checks on this folder apply only where the platform reports a user id; without one (Windows temp folders are per-user), only a link is refused.
+
+## [0.17.0-beta.5] - 2026-11-07
+
+doc skills ask the engine for a private run list path first
+
+The doc skills now run each engine's `--list-path` before they write the run list. The engine makes one private folder for the list (mode 0700) and prints the exact path, and the agent writes the list there. Nothing to configure. A folder that is a link, belongs to another user or is open to others is refused, and a list that is a link or belongs to another user is refused; each refusal names the file. `--list-path` also removes an earlier list, so a list the agent failed to write never answers for the run.
+
+### Security
+- **The run list lives in a private per-user folder and is read through no link (commit `ab5c71f8b5c78ddba53628b20a3edd125ce4cebc`).** The engine reads the list without following a link and checks owner, type and size on the open file; the file's permission bits are not checked.
+- **`--list-path` removes an earlier run list, so a list the agent failed to write never answers for the run (commit `d600f12ae38b39b1b71c30d1862274b2ac779f74`).**
+
+Note: the owner and open-mode checks on this folder apply only where the platform reports a user id; without one (Windows temp folders are per-user), only a link is refused.
+
+## [0.17.0-beta.4] - 2026-11-06
+
+doc skills take their paths from a run list in the temp folder
+
+The doc skills no longer put a path on a command line. The agent writes the project folder and the doc paths to `coalledger/run.json` in the system temp folder, and the engine reads them there. Nothing to configure. A run list owned by another user is refused with a message naming the file. The engines name the run list's root and doc count on every `--list` run, on stdout or, under `--json` for the array engines, on stderr. Two sessions sharing that one file can overwrite each other's list between the write and the run.
+
+### Security
+- **The doc skills take their paths from a run list, not the command line (commit `3a3af3638ff280bbdcbc84e928509bbea5ce09d2`).** No path is placed on a command line; the engine reads the list as data.
+- **The skill prose and the README and SECURITY.md write lists name the run list (commit `5b4f3aa7029d75819b9bde8f375b513dabf2161c`).**
+- **The run list moves to the system temp folder and the engines refuse a list owned by another user (commit `233d7fe3802de0fea18503d984c8b38d3b5ad1cc`).**
+- **The array-shaped engines print the run list line on stderr under `--json` (commit `be253ef735601f47f08cca830c73de5f40b2c93d`), so stdout stays one JSON array.**
+
+## [0.17.0-beta.3] - 2026-11-06
+
+doc skills read config in their engines, never on a command line
+
+The doc skills now read their config through their own engines, and no skill command carries a config value. This hardens how the skills read their config. A project folder or doc path holding a shell metacharacter is reported unscanned rather than put on a command line; move such a file to a path without those characters to have it checked. `--pair` and `--mode` stay as flags for direct use.
+
+### Security
+- **doc-consistency: the translation-pair engine reads `translationPairs` itself (commit `ac7b7a640627d77a054c889e4863906993f89e95`).** The skill passes no pair on its command line; its folder now carries `lib/config-load.mjs`, `lib/config-schema.mjs` and `lib/jsonc.mjs`.
+- **doc-quality: the em-dash engine reads `emDash` itself (commit `ac7b7a640627d77a054c889e4863906993f89e95`).** The skill passes no `--mode`; its folder now carries `lib/config-load.mjs`, `lib/config-schema.mjs` and `lib/jsonc.mjs`.
+- **doc-consistency, doc-quality, doc-standard and doc-structure: a project folder or doc path holding a shell metacharacter is not put on a command line (commit `299130d015ae80a14c019e3b44abd4c157748934`).** The skill reports that file or pass unscanned.
+- **doc-quality and doc-structure: the doc path slot on the command lines is double-quoted (commit `26d35df3373bd8a31b8e80457b5fe3da0553e0e5`),** so a file name with a space stays one argument.
+
+## [0.17.0-beta.2] - 2026-11-03
+
+Relative link targets only; nesting guard and scans in linear time
+
+Only relative link targets are resolved and checked now. A target that decodes to an absolute, network or device path is left unresolved, and the report lists it as unverified. The nesting guard closes a fence as the parser does, and the scans read in linear time.
+
+### Security
+- **A link target that decodes to an absolute, network or device path is no longer resolved or checked; only relative targets are (commit `1f2b91a694283602377c9166279bb2d769cbbdef`).** The target is judged after percent-decoding. A drive-absolute, drive-relative, rooted, network-path, or `\\?\` or `\\.\` device target gets no file check and no anchor read. Relative targets inside the document's tree are checked as before.
+
+### Fixed
+- **The nesting guard closes a fence by the parser's own rule, so nesting past the limit is reported rather than hidden, including after a fence inside a list item, and its fence opener runs in linear time (commit `833b28399b70308a7351c8e421776a100c32d4aa`).** A fence closes only on a run of the opener's character at least as long as the opener, followed by spaces or tabs alone; text after the run is code. A tab-led line is indented code, and a line holding a CR, U+2028 or U+2029 is not a fence line.
+- **An ATX heading and a trailing-space trim at a line break run in linear time, with the same results (commit `faa93f5c9b0e943cbd1da002554ad69fe4baa21a`).** The heading is read by a scan of its hash run and its content, and the trim is an index loop over spaces. The hard-break rule is unchanged.
+- **The `Expires` read runs in linear time, and a release-notes file reached under two names is judged once (commit `e8696fa73102539f1e74b8252ca34fd6326dcf0e`).** The read is a prefix test and a trim. A file is judged by its device and inode, and a file whose identity cannot be read is reported as unreadable, never skipped.
+- **The parser reads a fence opener in linear time (commit `2d6b0325c993f56e814c7b4e9bf97d6ee5c9b04a`).** A run of backticks or tildes followed by a CR is read by a scan, not a backtracking match. The parse tree is unchanged, and a CR inside an opener still does not open a fence.
+- **The nesting guard counts the markers after a fence indented one to three spaces once a list marker has been seen (commits `3d0309e57ad6a6c0cb4c68a882bbcb681d4c31a7` and `cb00591e64c863e597bcaef3e6a6ff20444dd4df`).** A column-0 fence is still skipped, and a closer for a counted fence is still recognised, so nothing after it is misread as an opener. The trade: a code block after a list that holds deep quote markers can be reported as too nested (`doc-too-nested`).
+
+## [0.17.0-beta.1] - 2026-11-02
+
+Translation pairs and a repository scope get mechanical checks
+
+doc-consistency now checks the translation pairs you declare, and doc-standard checks the repository itself. Both report file facts as suspected or confirmed findings; neither decides which side of a pair is right.
+
+### Added
+- doc-consistency's mechanical layer for declared translation pairs: a counterpart or source that is missing, or a counterpart last committed before its source, from the git record (commit `0322cbe1f330bcbe55d0e66f96ed4c11c7aa6ac9`). Every finding is suspected.
+- doc-standard's repository-scope pass: a licence file (`LICENSE`, `LICENSE-MIT`, or a REUSE `LICENSES/` folder), a CONTRIBUTING file, a vulnerability-reporting route with a single valid `Expires` in `security.txt`, and a release-notes file that is not raw `git log` output and can be read, each keyed on the OpenSSF Best Practices passing criterion it answers (commits `c3db307fad1349443daa0c9e751381f33ee67c92` and `0fd22abc5f82d473bf5eb4b6f814dd039111d843`).
+- The `translationPairs` config key (default `[]`): declares each pair as `"source=counterpart"`; empty means the pair check reports nothing.
+
+## [0.16.0-beta.4] - 2026-11-02
+
+Doc readers name the file link they read; controls that can fail
+
+A doc that cannot be read now names the file link that leaves its folder, rather than any link at the file. The regression controls for the three doc readers now assert a finding they are known to carry, so they can fail.
+
+### Fixed
+- The refusal message for a doc that cannot be read now names the file link that leaves its folder, rather than any link at the file (commit `04029e9d23a73bb40a1af001d8c9e8c25e609a9b`).
+- The regression controls for the three doc readers now assert a finding they are known to carry, and run where a folder link cannot be made (commit `04029e9d23a73bb40a1af001d8c9e8c25e609a9b` — test: scripts/lib/doc-read-root.test.mjs).
+
+## [0.16.0-beta.3] - 2026-11-01
+
+Named docs read under a literal root, refusing links on their path
+
+The doc-quality and doc-structure skills now read each doc you name under the project folder they pass as the root. A link at a folder inside that folder, between it and the doc, or a file link that leaves its own folder, is refused, and a link above the folder is not walked, so a project that sits under a linked folder still reads its own docs. A file a doc links to is still read, for its anchors only.
+
+### Security
+- **The doc-quality and doc-structure engines read a named doc under a literal root and refuse a link at any folder above it inside that root or a file link that leaves its own folder.** The `--root` option on the three engines (the emdash scan, the lang-mechanics check and the md-checks command line) names that root, and the two skills now pass it. With no `--root`, a link anywhere on the doc's path is refused. A file a doc links to is still read with no containment, for its anchors. The two BUILD commits are `848529b5bd1dc8090a09608cc9b7fa10759e97ad` and `9684d2ee08f9ca61b732b303aaf731a6fdfb95ba` — test: scripts/lib/doc-read-root.test.mjs
+- Correction (2026-11-01): this entry's lead and first bullet first said a link at the doc itself is refused. A file link that stays inside its own folder is read, and its target is in that folder.
+
+### Fixed
+- The plugin build refuses a link at the dist root (`plugin/`) itself, before it removes anything, and the dist check names it (commit `284667c0bbeb89cb57173d03d523c9114d81f3e1`).
+- The release ZIP builder's tests run each build with a clean environment and a time limit, so a setting inherited from the host cannot fail them (commit `1fc93706c2aa1ae764ee8a56419af0837dc45f95`).
+- Correction: 0.16.0-beta.2 also moved the version in both plugin manifests, `.claude-plugin/plugin.json` and the root `plugin.json`, and its entry did not say so.
+
+## [0.16.0-beta.2] - 2026-10-31
+
+Antigravity claims match the records; builds refuse links
+
+The docs now state Antigravity support route by route, as measured on agy 1.4.12, and the release ZIP and plugin builds refuse links and special files instead of following them. The installed plugin changes in one file, the Antigravity conductor's source comment. No support claim goes past what was measured.
+
+### Changed
+- **Antigravity support is stated per route, as measured.** The README's tier moves from `works with` to `validated` for the two routes that fired the session conductor: the plugin folder and the directory install, on agy 1.4.12 (headless `agy -p`, Windows, one run per route). The GitHub-link install loaded the plugin and passed validation, but its one run sent no prompt, so the conductor was not exercised on that route, and its repository root carries no doc-structure engine (the limit named in 0.16.0-beta.1). CONTRIBUTING and the conductor's source comment carry the same claim.
+
+### Fixed
+- **The release ZIP builder refuses a link or special file instead of reading through it, and stages no dotfiles (commit `36306dcb2a38b04c7fe7fdb952049da1750c20c2`).** Each skill's staging step lists every entry without following links, so a symbolic link, a junction or a special file stops the build and is named, and nothing outside a skill folder can reach a release archive. Dotfiles and dot-folders are not staged at any depth, a file name holding a control character is refused, and directory listings are sorted. With `SOURCE_DATE_EPOCH` set, every staged entry takes that time, so a rebuild of the same tag gives the same archive bytes.
+- **The plugin build refuses a link in its source and names it (commit `d36c2eaafdddfddf9638de9b46f4a6856e5fb6b8`).** The builder looks for links and junctions in every source and in every folder above it, before it removes the old output (the folder check is commit `4e616383983509db5514d1b0afd6a52a10931d94`), and generated files are written through the link-refusing helpers the repository already uses. The distribution check walks each item without following links and reports a link by name, so a dangling link or a link back into its own folder fails the check. That commit alone leaves the built plugin byte-identical.
+
+## [0.16.0-beta.1] - 2026-10-31
+
+Antigravity loads the conductor; CRLF fences stop hiding findings
+
+The repository root now carries an Antigravity manifest, its hook wiring and a logo, so Antigravity finds the session conductor when it loads a plugin folder or installs from a directory. A fix in the nesting guard also stops a CRLF document's fenced block from being read as nesting, which had hidden every other finding in such a document. The installed plugin moved in five files: `plugin.json`, `hooks.json` and `assets/logo.svg` are new at the plugin root, and `scripts/lib/md-checks.mjs` and `skills/doc-structure/lib/md-checks.mjs` changed. The rest of this release is repo tooling the installed plugin does not carry.
+
+The Antigravity claim is measured, not promised: on agy 1.4.12, headless, Windows, 2026-10-31, the conductor fired and its offer reached the model, for each of the two layouts tried (n = 1 per layout). No support tier moves in this release: the README's Antigravity tier and install text are unchanged, and that is the owner's and the chief's call.
+
+### Added
+- **Antigravity finds the conductor at the plugin root (commit `f4d76b25eb59983b163c61b47d8d79fc475e9d5f`).** The repository root and the distribution carry a `plugin.json` (the Antigravity manifest), a `hooks.json` that wires the existing `hooks/ag-conductor.js` on `PreInvocation`, and `assets/logo.svg`. A plugin folder under `.agents/plugins/` and an install from a directory now load the conductor. The Claude Code route is unchanged.
+- **Known limit, T-10:** the repository-root `skills/doc-structure/` holds the skill's contract without its engine. An install that loads the repository root (Antigravity's install from the GitHub link) therefore cannot run `doc-structure`'s mechanical engine. The engine ships under `plugin/skills/`, and the README's file-copy route uses that folder.
+
+### Fixed
+- **A CRLF document's fenced block is read as code, not as nesting (commit `5313fa6b0a636546b4db4cf41b3fcce059ce6cb4`).** The nesting guard read a fence opener with its carriage return still attached, so a fenced block holding deep quote markers counted as nested and hid every other finding in the document. The regression arrived in `v0.15.0-beta.8` (commit `b64bb0daf258a55f03ee1c979d7e8d066b441ad2`). The guard now reads each line the way the parser does, with its trailing carriage return removed.
+
+## [0.15.0-beta.8] - 2026-10-29
+
+Long or malformed input no longer slows the checks to a crawl
+
+Four fixes in the installed plugin. Three made a check do far more work than its input needed: a long line of unclosed tags, a heading with a long run of inner spaces, and a config file with an unclosed comment. The fourth hid a nesting finding behind an invalid code fence. Each keeps its result: a malformed config still reads as malformed, and the same headings and tags are found. The one visible difference is the nesting finding in the last bullet. The installed plugin moved in six files: `scripts/lib/jsonc.mjs`, `scripts/lib/md-ast.mjs`, `scripts/lib/md-checks.mjs`, `skills/doc-quality/lib/lang-mechanics.mjs`, `skills/doc-structure/lib/md-ast.mjs` and `skills/doc-structure/lib/md-checks.mjs`; the rest of this release is repo tooling the installed plugin does not carry.
+
+### Fixed
+- **The config reader strips comments in linear time on unclosed input (commit `d032004a804ba4e5a38f450179c4a69ca32d7334`).** A comment or string left open in a `.coalledger.json` file made the reader's comment strip take time that grew quadratically with the file's size. An open comment or string now runs to the end of the file in one step. A malformed config still fails to parse, and a well-formed one reads to the same value as before.
+- **The language check masks tags quickly on a long line of unclosed tags (commit `589d50e20cea6e6484fbca8a839fc6adff339b3c`).** On a line with many opening angle brackets and no closing one, the tag masking scanned to the end of the line for every opener. It now stops at the last closing bracket, where any tag must end; the text after it is kept as it was, so the same spans are masked.
+- **An ATX heading with a long run of inner spaces parses fast, with the same heading text (commit `61136107d98d18bcef48ebd1331f2727af3b098f`).** The heading pattern backtracked over the run, so the work grew quadratically with the heading's length. The heading now parses without that backtracking, and its depth and text are unchanged.
+- **A document that opens an invalid backtick fence before nesting past the limit now gets the nesting finding (commit `b64bb0daf258a55f03ee1c979d7e8d066b441ad2`).** The invalid fence opener hid the nested lines inside a fence, so such a document got no nesting finding. It now gets the one nesting finding, as every other over-deep document does; a document past the nesting limit still reports only that finding.
+
+## [0.15.0-beta.7] - 2026-10-16
+
+Config writes refuse a linked folder; GIT_ strip ignores case
+
+Two security fixes in the config helpers: the config CLI no longer makes a folder outside the project when a cloned repo plants a link at the config folder, and the shared `GIT_*` strip now matches the prefix in any case. The installed plugin moved in four files, `scripts/lib/repo-fs.mjs`, `skills/doc-quality/lib/repo-fs.mjs`, `skills/doc-structure/lib/repo-fs.mjs` and `scripts/lib/git-env.mjs`, but no code in the installed plugin calls `mkdirRepoParents` or `gitEnv`, so those two behaviour changes are in the repo-checkout tooling. The same `repo-fs.mjs` edit also changes the containment checks the installed plugin's read path does call (see `### Fixed`); every other change below is repo tooling the installed plugin does not carry.
+
+### Security
+- **The config CLI judges the folder chain before it makes a folder (commit `31a1c3fbb8b7435463a20376c980742d1a06086b`, CWK2-042).** `scripts/configure.mjs` made the config folder first and judged it after, so a junction or symlink planted at `.claude` or `.claude/coal` made an empty folder outside the project, and a link whose target stayed inside the project was written through. A new helper, `mkdirRepoParents` in `repo-fs.mjs`, walks from the project root one level at a time with `lstat` and refuses any link, wherever it points, or any non-directory; the CLI exits 1 with a `[refused]` message and creates nothing outside the project. The global write to your own `~/.claude` has no project root and is unchanged. Verified on Windows: the junction cases ran red on the old code and green after; the directory-symlink cases are capability-probed and run on the CI legs.
+- **The `GIT_*` strip is case-insensitive (commit `8725bda403c5d521211c7ad3a774ebd76e7b14eb`, CWK2-043).** `gitEnv()` kept `git_dir`, `Git_Dir` and `git_index_file` because it matched the exact text `GIT_`; Windows reads environment names without regard to case, so such a variable reached a git child. The prefix is now matched in any case and `GIT_CEILING_DIRECTORIES` is still set. Verified on Windows: four new cases failed on the old strip and pass now.
+
+### Fixed
+- **A folder whose name begins with `..` is no longer mistaken for a path outside the project (commit `ed36168fe49eb2004468445271dd895b57a9dc44`).** The containment checks refused any relative path that started with the two characters `..`, so a real folder such as `..notes` inside the project counted as outside it. They now test the first path segment: such a folder's files are read by the installed plugin and the config CLI can make it, while a real `..` climb, another drive or an absolute path is still refused. A refusal on the config-folder chain now tells you to make that path a real folder (removing the link or the file that sits there), not to replace it with a regular file. Verified on Windows: the new cases ran red on the old code and green after; the `..` cases on `/` separators run on the CI legs.
+
+### Changed
+- **Repo tooling, not in the installed plugin.** `.github/workflows/front-door-links.yml` (blob `7c582bd703b303392a442fe9f14630a2c88c18b2`), `scripts/front-door-links.mjs` (`3793a0564f3975d2f7e474b39d775c45ba6a3675`), `scripts/lib/front-door-links.mjs` (`7df59db675c80d8e0f0c09f46fcf4a1079ca690b`) and `scripts/front-door-links.test.mjs` (`3cff2b3046bdef56240a2e6fd98703e8a75dc433`) are the org canon's bytes at canon commit `bea2b3d91107883bae3cd6e9a6fab0469e079e44` (commit `a323d39f9c6ffc867c099391a9c7ee633f8b5d0a`): the check reads the links that leave the front-door files (README, SECURITY, CONTRIBUTING, PRIVACY) and fails on a dead page or a "publishing soon" note beside a live one; it runs when a front door changes and weekly. The room lists the lib in its own `BUILD_ONLY_LIB_NAMES` so the dist does not carry it. The four wall-clock bounds in `scripts/lib/md-checks.test.mjs` became structural proofs, with one mutant killed per test.
+
 ## [0.15.0-beta.6] - 2026-10-16
 
 Invalid cloned config values cannot undo clamped settings; link hang fixed

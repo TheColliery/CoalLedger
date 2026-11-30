@@ -2,6 +2,8 @@
 name: doc-structure
 description: >-
   Docs-health structure scan—broken internal links/anchors (GitHub-slug resolution, Thai/CJK safe), dead relative file links, heading hierarchy (skipped levels, multiple H1), duplicate sibling headings (same parent, same text), GFM table shape (silently-dropped cells), orphan/undefined reference definitions, bare URLs in prose, images missing alt text (WCAG-aware, SUSPECTED-only—decorative-vs-content intent is a human call). Triggers on: "/doc-structure", "doc-structure", "broken links", "check docs structure", "doc health". Mechanical + deterministic: detection runs through the shipped CommonMark+GFM AST engine (never regex over raw markdown), so things that render fine are not flagged. Reports; fixes on request via choice-gated menu. Severity is judged by context, never mechanical.
+metadata:
+  author: HetCreep <info@thecolliery.org>
 ---
 
 # Doc-Structure
@@ -15,8 +17,8 @@ Scan markdown docs for structural breakage. Report CONFIRMED findings. Fix on re
 
 ## Method (the code detects, you judge)
 1. **Run the engine**—it ships INSIDE this skill folder at `./lib/`, so the skill works even when it travels alone. Your context carries this skill's **base directory**—substitute it for `<skill base dir>` and run exactly:
-   `cd "<skill base dir>" && node ./lib/md-checks.mjs --json <absolute-file.md> [more absolute paths ...]`
-   The `cd` is REQUIRED—`./lib/` resolves against the skill folder, never your project cwd (without it: `Cannot find module`). Target docs must be ABSOLUTE paths, since cwd is now the skill folder. Findings do not depend on cwd: each doc's relative links resolve against that DOC's own directory.
+   Run `cd "<skill base dir>" && node ./lib/md-checks.mjs --list-path` first, then write the run list with your file tool to the exact path it prints, `{"root": "<absolute project folder>", "docs": ["<absolute doc path>", ...]}`. Then run: `cd "<skill base dir>" && node ./lib/md-checks.mjs --json --list`
+   The `cd` is REQUIRED—`./lib/` resolves against the skill folder, never your project cwd (without it: `Cannot find module`). Target docs must be ABSOLUTE paths, since cwd is now the skill folder. The run list's `root` is the absolute path of the project folder that holds the docs (the folder you are working in): a doc whose path runs through a linked folder inside it is refused as unreadable, and so is a doc outside it. No path goes on the command line; the engine reads them from the run list as data. Findings do not depend on cwd: each doc's relative links resolve against that DOC's own directory.
    Never re-derive these checks by reading markdown yourself—the AST engine exists so detection matches CommonMark+GFM rendering (regex cry-wolfs on things that render fine). Honest ceiling: CommonMark+GFM fidelity, NOT 100% GitHub-pixel fidelity.
 2. **Contextualize severity**—detection is deterministic; severity is NEVER mechanical. Judge each finding by context, then honor `severityFloor` (`.coalledger.json`, global + project merge):
    - CRITICAL: the breakage misleads harmfully (a dead link in a security/install step a user must follow).
@@ -24,7 +26,7 @@ Scan markdown docs for structural breakage. Report CONFIRMED findings. Fix on re
    - MEDIUM: structural debt (skipped heading level, multiple H1, undefined ref in secondary docs).
    - LOW: style/hygiene (bare URL, orphan definition, anything in an archived/internal doc).
    `scanEverything: true` bypasses the floor this run—report everything down to `low`—and say so: state that `severityFloor` was bypassed, never that every scope cut was bypassed (this canary has none to bypass).
-3. **Report**—CONFIRMED table only; anything the engine could not verify (e.g. site-root-relative `/links`, a known engine limit) OR whose correctness the engine cannot itself judge (`image-alt-missing`—decorative-vs-content intent) goes to a separate SUSPECTED list, never the main table. `image-alt-missing` carries `finding.suspected = true` and is SUSPECTED-only ALWAYS—there is no config toggle for it (skip-what-doesn't-matter, fill-what-does, never on/off).
+3. **Report**—CONFIRMED table only; anything the engine could not verify (e.g. site-root-relative `/links`, a target that decodes to an absolute, network or device path, a known engine limit) OR whose correctness the engine cannot itself judge (`image-alt-missing`—decorative-vs-content intent) goes to a separate SUSPECTED list, never the main table. Exceptions: a cross-file anchor target outside the run's root, present or absent, or reached through a folder link or a file link that leaves its own folder, is neither read nor reported by the engine, so it appears in neither list; a link that dangles inside the root is not checked either (SECURITY.md names both as limits). `image-alt-missing` carries `finding.suspected = true` and is SUSPECTED-only ALWAYS—there is no config toggle for it (skip-what-doesn't-matter, fill-what-does, never on/off).
 
 ## Checks (engine ids)
 | id | catches |
@@ -46,8 +48,8 @@ Scan markdown docs for structural breakage. Report CONFIRMED findings. Fix on re
 ## Grants & denials (CLASSIFY-BLOCK)
 | class | step it powers | grant | on denial |
 |---|---|---|---|
-| read | scan target docs via the AST engine | `Bash` (the engine runs via `node ./lib/md-checks.mjs`, per Method step 1—`Read`/`Grep`/`Glob` cannot execute it, and step 1 forbids re-deriving checks by reading markdown yourself) | refuse that file, report it unscanned—never a false clean bill (same posture as `doc-too-large`/`doc-too-nested`/`doc-unreadable` above) |
-| write | Apply safe fixes (anchor/path/orphan corrections) | `Write`·`Edit` (·`Bash`—checkpoint via git stash/commit, and the re-run-the-engine revert check) | report + courier the intended change to the dispatcher; never claim applied |
+| read | scan target docs via the AST engine | `Bash`·`Write` (the run list; the engine runs via `node ./lib/md-checks.mjs`, per Method step 1—`Read`/`Grep`/`Glob` cannot execute it, and step 1 forbids re-deriving checks by reading markdown yourself) | refuse that file, report it unscanned—never a false clean bill (same posture as `doc-too-large`/`doc-too-nested`/`doc-unreadable` above) |
+| write | Apply safe fixes (anchor/path/orphan corrections) | `Write`·`Edit` (·`Bash`—checkpoint by copying the file aside, and the re-run-the-engine revert check) | report + courier the intended change to the dispatcher; never claim applied |
 
 A denial reaches the WORKER as a visible message and propagates NO further—not to the dispatcher, not as a catchable condition. Every row above states a branch or an explicit death; a step that dies says so in the output. Never report a denied step as done, skipped, or clean.
 
@@ -61,7 +63,7 @@ Then: SUSPECTED list · counts + top 3 to fix.
 ## Fix mode (choice-gated)
 After any report in an interactive session you **MUST** present this menu via your question tool (skip only when findings are zero or no user is present). NEVER auto-fix a live doc.
 
-- **Apply safe fixes:** mechanical, fully reversible edits only (correct an anchor slug to the real heading, fix a relative path to the file's actual location, remove an orphan definition). Each fix: checkpoint (git stash/commit in a git repo; else copy the file aside—never assume git exists) -> apply -> re-run the engine on the file -> revert if new findings appeared.
+- **Apply safe fixes:** mechanical, fully reversible edits only (correct an anchor slug to the real heading, fix a relative path to the file's actual location, remove an orphan definition). Each fix: checkpoint (copy the file aside to the OS temp folder, never inside the repository—never git stash or git commit, which take the user's unrelated changes too; restore from that copy on revert, and remove the copy once its decisions are applied or declined) -> apply -> re-run the engine on the file -> revert if new findings appeared.
 - **Let me pick:** list findings; the user selects.
 - **Report only:** exit unchanged.
 

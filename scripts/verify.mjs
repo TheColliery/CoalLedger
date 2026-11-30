@@ -17,6 +17,7 @@ import { checkPointers, pointerCandidates, looksPathShaped, DEFAULT_SURFACE_PLAN
 import { checkConfigKeys, checkConfigReadPath } from './lib/config-keys.mjs';
 import { projectConfigCandidates, physicalDir } from './lib/config-load.mjs';
 import { gitEnv } from './lib/git-env.mjs';
+import { readRepoFileBounded, MAX_CONFIG_BYTES } from './lib/repo-fs.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -184,7 +185,8 @@ try {
 
 console.log('config (factory vs schema):');
 try {
-  let c = fs.readFileSync(path.join(repo, 'platform-configs', '.coalledger.json'), 'utf8');
+  let c = readRepoFileBounded(path.join(repo, 'platform-configs', '.coalledger.json'), repo, MAX_CONFIG_BYTES);
+  if (c === null) throw new Error('platform-configs/.coalledger.json is unreadable or over the config size bound');
   if (c.charCodeAt(0) === 0xFEFF) c = c.slice(1);
   const cfg = JSON.parse(stripJsonc(c));
   const errors = validateConfig(cfg);
@@ -317,8 +319,8 @@ try {
     // Configure section names for the CASCADE (`.claude/coal/coalledger.json`,
     // config-load.mjs's own AGENT_DIR_ORDER) — one path, two meanings, and the
     // empty set could not tell them apart. Confirmed live: with agentHomes empty
-    // and the feed widened to all top-level entries (below), README.md:103's
-    // `.claude/coal/coalledger.json` citation FAILs as unreachable — a correct
+    // and the feed widened to all top-level entries (below), the README's
+    // config-resolution paragraph's `.claude/coal/coalledger.json` citation FAILs as unreachable — a correct
     // ship-text sentence convicted by a gate that had never been asked to hold
     // its own agent homes out.
     // REALPATH THE COMPARE (CWK-078 findings-back MED-1): `projectConfigCandidates`
@@ -351,14 +353,14 @@ try {
     // INCLUDED, filtered only on '.git'. WHAT THIS WIDENING ACTUALLY BUYS,
     // corrected (CWK-078 findings-back MED-4): the prior shape (tracked roots plus
     // non-hidden top-level DIRECTORIES) missed this room's gitignored DOT-DIRS
-    // (.claude, .agents, .gemini) — a real citation into one, README.md:103's
-    // `.claude/coal/coalledger.json`, was silently unreachable by the ignoredRoots
+    // (.claude, .agents, .gemini) — a real citation into one, the README's
+    // config-resolution paragraph's `.claude/coal/coalledger.json`, was silently unreachable by the ignoredRoots
     // question because a dot-dir was never even fed to `git check-ignore`. A bare
     // gitignored top-level FILE (CLAUDE.md, MEMORY*.md, AGENTS.md,
     // COALLEDGER_BLUEPRINT.md) was never actually at risk either way, before or
     // after this widening: `pointerCandidates`' own shape rule drops every token
     // with no `/` LONG before `ignoredRoots` is ever consulted
-    // (pointer-check.mjs:335 — "a bare filename is the USER's repo's"), so a
+    // (`pointerCandidates` in pointer-check.mjs — "a bare filename is the USER's repo's"), so a
     // citation shaped like a bare file can never reach this branch. The dot-dir
     // reach is real and load-bearing; the file half was never reachable to begin
     // with. Read-only reference for the shape: CoalWash/scripts/verify.mjs's own
@@ -424,7 +426,8 @@ try {
       ['platform-configs/** (config JSON, not prose)', (f) => f.startsWith('platform-configs/')],
       ['hooks/hooks.json (JSON manifest, not prose)', (f) => f === 'hooks/hooks.json'],
       ['scripts/fixtures/*.md (planted-defect test fixtures, not real ship-text)', (f) => f.startsWith('scripts/fixtures/')],
-      ['root non-doc files (LICENSE, NOTICE, lint/git config)', (f) => ['LICENSE', 'NOTICE', '.markdownlint.json', '.gitignore', '.gitattributes'].includes(f)],
+      // 29mq (the icon form): the listing icon is a binary PNG at the root, not ship-text; it moved here from .claude-plugin/ (covered by that row above).
+      ['root non-doc files (LICENSE, NOTICE, lint/git config, the listing icon)', (f) => ['LICENSE', 'NOTICE', '.markdownlint.json', '.gitignore', '.gitattributes', 'icon.png'].includes(f)],
       // CWK-120 BOUNCE 1 (F1+F2) — three root files entered the TRACKED set in this
       // unit and this accounting block is the one declared-out row that is a ROSTER
       // rather than a predicate, so it takes the edit. The sibling shipped the same
@@ -445,6 +448,11 @@ try {
       // scripts/fixtures/) now lists SUMMARY.md — so a dead nav entry reddens that
       // workflow on every push. Coverage lives in that gate, not in a human promise.
       ['SUMMARY.md (GitBook nav list, not ship-text prose; pointerCandidates() = 0 here, and its relative links are gated on every push by link-check.yml running md-checks.mjs over it)', (f) => f === 'SUMMARY.md'],
+      // order 29c (the Antigravity install): three root files that AG reads and nothing else does. Each reason is MEASURED at this tree
+      // (scratchpad/29c/b2/pointer-measure.txt: pointerCandidates() = 0 for all three), so a declared-out row is honest; the AG test pins their fields.
+      ['plugin.json (Antigravity manifest at the repo root; scripts/agy-validate.test.mjs pins name, description and version equal to .claude-plugin/plugin.json and author equal to its author.name, requires displayName, logo and author present, and checks the logo file exists; pointerCandidates() = 0 here)', (f) => f === 'plugin.json'],
+      ['hooks.json (Antigravity hook manifest at the repo root, one command line, pointerCandidates() = 0 here)', (f) => f === 'hooks.json'],
+      ['assets/logo.svg (the Antigravity logo, an SVG mark with no prose beyond its aria-label, pointerCandidates() = 0 here)', (f) => f === 'assets/logo.svg'],
     ];
     let declaredOutCount = 0;
     const residueFiles = [];
@@ -565,29 +573,22 @@ try {
     // `doc-structure` all reach `candidateRoots` today) now probes that name against OUR
     // `.gitignore`, and if a future pattern of ours happens to share it, the citation
     // FAILs as "not reachable from a clone" although it was never ours to be wrong
-    // about. MEASURED ON THIS TREE (re-derive: partition `candidateRoots` against
+    // about. MEASURED ON THIS TREE at the CWK-079 port (re-derive: partition `candidateRoots` against
     // `topAll ∪ tracked ∪ trackedDirs`): 25 distinct shape-qualified first segments
-    // cited, of which 15 are neither an on-disk top-level entry nor a tracked path of
+    // cited, of which 15 were neither an on-disk top-level entry nor a tracked path of
     // ours — a real, nonzero foreign-name-collision population, not a hypothetical. Of
-    // those 15, the ones that could ACTUALLY collide are only the ones matching a real
+    // those, the ones that could ACTUALLY collide are only the ones matching a real
     // `.gitignore` pattern; the live pass line below states how many of THIS run's
-    // `toProbe` actually came back gitignored -- MEASURED TODAY: ZERO (0 of 22 probed),
-    // after the working-tree `.gitignore` corruption above was fixed. Re-derive, never
-    // quote: the pass line prints this every run. No narrowing is added for this
+    // `toProbe` actually came back gitignored (zero at the port, after the working-tree
+    // `.gitignore` corruption above was fixed). Those counts are the port's reading, not
+    // today's: re-derive, never quote, the pass line prints the live ones every run. No narrowing is added for this
     // population — an existence- or ourRoots-based test would re-open the exact
     // vacuity this ticket was built to close (it would specifically re-exclude the
     // claude.ai staging dir this room already depends on catching).
     console.log(`  --   gitignored-root citations: ${candidateRoots.size} distinct first segment(s) shape-qualified and cited, ${toProbe.length} probed through one git check-ignore call (${homesPresent} of ${agentHomes.size} agent-home roots held out) — ${ignoredRoots.size} gitignored`);
 
-    // A path the room's OWN text points at is held to this gate; a path inside a file adopted BY BLOB ID from the .github canon is the canon's wording, which this room does not
-    // edit. The one such token is the placeholder `scripts/lib/...` in git-env-census.mjs's comment above collectScriptsMjs (09a). It rides the same event-expiry as
-    // PENDING_POINTERS (the entry FAILs once the canon reword drops the token, or once the path resolves), so it cannot outlive its cause; the shipped PENDING_POINTERS list
-    // itself stays empty (pointer-check.test.mjs pins that).
-    const CANON_TEXT_POINTERS = [
-      { path: 'scripts/lib/...', reason: 'an elided-path placeholder in the comment of the adopted canon git-env-census.mjs (blob 28f153a8); delete this entry when the canon rewords it' },
-    ];
     const findings = checkPointers({
-      pending: [...PENDING_POINTERS, ...CANON_TEXT_POINTERS],
+      pending: PENDING_POINTERS,
       surfaces,
       ourRoots,
       ignoredRoots,
@@ -619,11 +620,12 @@ console.log('engine smoke (fixtures ground truth):');
 try {
   const { checkDocument } = await import(pathToFileURL(path.join(repo, 'scripts', 'lib', 'md-checks.mjs')).href);
   const decoy = path.join(repo, 'scripts', 'fixtures', 'decoy-clean.md');
-  const fp = checkDocument(fs.readFileSync(decoy, 'utf8'), { filePath: decoy }).length;
+  const fixtures = path.join(repo, 'scripts', 'fixtures'); // 29ph: the run's root for the smoke fixtures (cross-file targets live beside them)
+  const fp = checkDocument(fs.readFileSync(decoy, 'utf8'), { filePath: decoy, root: fixtures }).length;
   if (fp === 0) ok('decoy-clean.md yields 0 findings (anti-cry-wolf holds)');
   else fail(`decoy-clean.md yields ${fp} findings — the engine cry-wolfs`);
   const defects = path.join(repo, 'scripts', 'fixtures', 'defects-structure.md');
-  const n = checkDocument(fs.readFileSync(defects, 'utf8'), { filePath: defects }).length;
+  const n = checkDocument(fs.readFileSync(defects, 'utf8'), { filePath: defects, root: fixtures }).length;
   if (n >= 11) ok(`defects-structure.md yields ${n} findings (planted defects detected)`);
   else fail(`defects-structure.md yields only ${n} findings (expected >= 11)`);
 } catch (e) { fail(`engine smoke: ${e.message}`); }

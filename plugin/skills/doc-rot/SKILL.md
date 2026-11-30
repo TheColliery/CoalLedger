@@ -2,6 +2,8 @@
 name: doc-rot
 description: >-
   Docs-health staleness scan—content that time has made false: version strings older than the shipped version, dates and "last updated" stamps long past, stale badges, dead TODO/FIXME/"coming soon" markers, superseded instructions (steps for a surface that has since changed or gone), revalidate-by dates that have passed. Catches STALE docs—was true once, is not now. Triggers on: "/doc-rot", "doc-rot", "stale docs", "outdated docs", "is this doc still current". Mechanical layer = deterministic age-markers (versions, dates, TODO markers, badges—~free, report-only); semantic layer = judging whether a flagged marker is actually rotten and spotting undated superseded content (paid, consent-gated). Severity judged by context, never mechanical; CONFIRMED and SUSPECTED reported separately.
+metadata:
+  author: HetCreep <info@thecolliery.org>
 ---
 
 # Doc-Rot
@@ -37,7 +39,7 @@ Whether a claim was EVER true is doc-grounding's job; formal verification of a h
 | class | step it powers | grant | on denial |
 |---|---|---|---|
 | read | collect age-markers + check the version source of truth | `Read`·`Grep`·`Glob` | refuse that file, report it unscanned—never a false clean bill |
-| write | Apply safe fixes (unambiguous current-value updates) | `Write`·`Edit` (·`Bash`—checkpoint via git stash/commit) | report + courier the intended change to the dispatcher; never claim applied |
+| write | Apply safe fixes (unambiguous current-value updates) | `Write`·`Edit` (·`Bash`—checkpoint by copying the file aside) | report + courier the intended change to the dispatcher; never claim applied |
 
 A denial reaches the WORKER as a visible message and propagates NO further—not to the dispatcher, not as a catchable condition. Every row above states a branch or an explicit death; a step that dies says so in the output. Never report a denied step as done, skipped, or clean.
 
@@ -46,12 +48,12 @@ A denial reaches the WORKER as a visible message and propagates NO further—not
 
 CONFIRMED table only; SUSPECTED (old-but-unproven) as a separate list, never the main table.
 
-**Reporting:** call `ReportFindings` when callable—`file`/`line` MUST be the marker's own line, never a paraphrase; an unresolvable line reports your best guess, named imprecise in the wrap-up, never dropped. Severity prefixed in `summary` (e.g. `[HIGH] …`) per the severity-by-context rule above, ranked most-severe first, SUSPECTED (old-but-unproven) as `verdict: PLAUSIBLE`; chat then carries only the wrap-up line (counts · SUSPECTED list · overflow past 32) + the fix menu, never a restatement. Not callable → the table above, unchanged. An Apply-fixes click = consent to the Apply-safe-fixes class below (unambiguous current-value updates only), composing with—never bypassing—Fix mode. After any fix round, re-report the same findings with `outcome: fixed`/`skipped`/`no_change_needed`.
+**Reporting:** call `ReportFindings` when callable—`file`/`line` MUST be the marker's own line, never a paraphrase; an unresolvable line reports your best guess, named imprecise in the wrap-up, never dropped. Severity prefixed in `summary` (e.g. `[HIGH] …`) per the severity-by-context rule above, ranked most-severe first, SUSPECTED (old-but-unproven) as `verdict: PLAUSIBLE`; chat then carries only the wrap-up line (counts · SUSPECTED list · overflow past 32) + the fix menu, never a restatement. Not callable → the table above, unchanged. An Apply-fixes click = consent to the Apply-safe-fixes class below (unambiguous current-value updates only; a date or a TODO is not unambiguous until the user confirms it item by item), composing with—never bypassing—Fix mode. After any fix round, re-report the same findings with `outcome: fixed`/`skipped`/`no_change_needed`.
 
 ## Fix mode (choice-gated)
 After any report in an interactive session you **MUST** present this menu via your question tool (skip only when findings are zero or no user is present). NEVER auto-fix a live doc.
 
-- **Apply safe fixes:** only updates whose current value is unambiguous (bump a version string to the manifest's, refresh a date the user confirms, delete a TODO the user confirms dead). Each fix: checkpoint (git stash/commit in a git repo; else copy the file aside—never assume git exists) -> apply -> re-read the changed lines.
+- **Apply safe fixes:** only updates whose current value is unambiguous (bump a version string to the manifest's, which needs no confirmation; refresh a date, or delete a TODO, only after the user confirms that date or that TODO, item by item). Until those confirmations are given, neither that date nor that TODO is written (the version bump, which needs none, is unaffected); the answer to this menu is not the answer to the date or the TODO. Each fix: checkpoint (copy the file aside to the OS temp folder, never inside the repository—never git stash or git commit, which take the user's unrelated changes too; restore from that copy on revert, and remove the copy once its decisions are applied or declined) -> apply -> re-read the changed lines. With no user present, write nothing and return the questions as text.
 - **Let me pick:** list findings; the user selects.
 - **Report only:** exit unchanged.
 

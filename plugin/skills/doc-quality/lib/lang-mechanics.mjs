@@ -80,7 +80,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readRepoFileBounded, repoEntryKind, MAX_DOC_BYTES } from './repo-fs.mjs';
+import { readRepoFileBounded, docReadRoot, docReadError, readRunList, runListLine, listPathCli, MAX_DOC_BYTES } from './repo-fs.mjs';
 
 // ---------------------------------------------------------------------------
 // Script ranges (CWK-101-DESIGN §2) -- detection by CODEPOINT, never by a
@@ -289,7 +289,9 @@ function maskInline(line) {
   // reopening MED-1: a `>` inside a quoted attribute value would still end
   // the mask early, an accepted, unlikely edge (emdash.mjs's own tag mask
   // carries the same shape).
-  out = out.replace(/<[a-zA-Z!/?][^>]*>/g, mask);
+  // A tag match always ends at a '>', so only the text up to the last '>' can hold one; the rest is kept as it is.
+  const lastGt = out.lastIndexOf('>');
+  if (lastGt !== -1) out = out.slice(0, lastGt + 1).replace(/<[a-zA-Z!/?][^>]*>/g, mask) + out.slice(lastGt + 1);
   out = out.replace(/https?:\/\/\S+/g, mask);
   return out;
 }
@@ -426,20 +428,18 @@ export function checkText(text, opts = {}) {
 
 export function checkFile(file, opts = {}) {
   if (isLegalPath(file)) return [];
-  // CWK-137: this room's docs-health CLI is pointed at a cloned, possibly-hostile
-  // repo's docs by design -- a plain fs.readFileSync here opened a FIFO/device/
-  // escaping-symlink target unconditionally. Bounded + kind-gated, same shape as
-  // md-checks.mjs's own CLI read.
-  const text = readRepoFileBounded(file, null, MAX_DOC_BYTES);
-  if (text === null) {
-    const kind = repoEntryKind(file, null);
-    throw new Error(kind === 'missing' ? `ENOENT: no such file, open '${file}'` : `refused: not a plain file reachable at this path (kind: ${kind}), or over the ${MAX_DOC_BYTES / 1048576} MB bound`);
-  }
+  // T-17: a doc this CLI is pointed at may sit in a cloned repository; it is read bounded, kind-gated and under a
+  // literal root (repo-fs.mjs docReadRoot): a link at a folder between that root and the file, a file link that
+  // leaves its own folder, or a file outside the root is refused; a file link that stays inside its own folder is
+  // read. opts.root is the project folder (the CLI's --root); without it the filesystem root of the path is the root.
+  const base = docReadRoot(file, opts.root);
+  const text = readRepoFileBounded(file, base, MAX_DOC_BYTES);
+  if (text === null) throw docReadError(file, base, MAX_DOC_BYTES);
   return checkText(text, opts);
 }
 
 // ---------------------------------------------------------------------------
-// CLI: node lang-mechanics.mjs [--plain] [--json] [--script en|zh|ja|ko] <file...>
+// CLI: node lang-mechanics.mjs [--plain] [--json] [--script en|zh|ja|ko] [--root=<dir>] <file...>
 // Exit contract (load-bearing, see header): exit 0 on a findings run, exit 1
 // ONLY on an unreadable file -- mirrors md-checks.mjs's own CLI exactly.
 // ---------------------------------------------------------------------------
@@ -467,16 +467,32 @@ function isMainModule(url) {
   }
 }
 
-if (isMainModule(import.meta.url)) {
+function readListOrReport() {
+  try { return readRunList(); } catch (e) { console.error(e.message); process.exitCode = 2; return null; }
+}
+
+if (isMainModule(import.meta.url) && !listPathCli()) {
   const args = process.argv.slice(2);
   const opts = { plain: args.includes('--plain'), json: args.includes('--json') };
   const scriptIdx = args.findIndex((a) => a === '--script');
   if (scriptIdx !== -1) opts.script = args[scriptIdx + 1];
-  const files = args.filter((a, i) => !a.startsWith('--') && (scriptIdx === -1 || i !== scriptIdx + 1));
-  if (!files.length) {
-    console.error('usage: node lang-mechanics.mjs [--plain] [--json] [--script en|zh|ja|ko] <file.md> [more.md ...]');
+  const rootArg = args.find((a) => a.startsWith('--root='));
+  if (rootArg) opts.root = rootArg.slice('--root='.length);
+  const listed = args.includes('--list');
+  const runList = listed ? readListOrReport() : null;
+  if (listed) opts.root = runList?.root;
+  const files = listed ? (runList?.docs ?? []) : args.filter((a, i) => !a.startsWith('--') && (scriptIdx === -1 || i !== scriptIdx + 1));
+  if (listed && rootArg) {
+    console.error('usage: --list and --root=<dir> are two ways to give the root; use one');
+    process.exitCode = 2;
+  } else if (listed && runList === null) {
+    // the refusal is printed and the exit code is 2
+  } else if (!files.length) {
+    console.error('usage: node lang-mechanics.mjs [--plain] [--json] [--script en|zh|ja|ko] [--list | --root=<dir>] <file.md> [more.md ...]');
     process.exitCode = 1;
   } else {
+    // Under --json, stdout is the array alone; the run list line is a diagnostic, so it goes to stderr.
+    if (listed && runList) (opts.json ? console.error : console.log)(runListLine(runList));
     const out = [];
     let total = 0;
     for (const f of files) {

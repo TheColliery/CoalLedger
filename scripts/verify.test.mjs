@@ -8,7 +8,8 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { SANDBOX_ENV } from './test-sandbox.mjs';
 import { fileURLToPath } from 'node:url';
 import { gitEnv } from './lib/git-env.mjs';
 
@@ -17,17 +18,51 @@ const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // Every top-level dir/file verify.mjs's checks touch (hooks/.github for the
 // files+version-pin scan, scripts for the entry itself + libs + fixtures,
 // plugin for the dist-parity check).
-const COPY = ['hooks', 'platform-configs', 'skills', 'commands', '.claude-plugin', 'scripts', 'plugin', '.github'];
-const COPY_FILES = ['LICENSE', 'NOTICE'];
+// order 29c: plugin.json, hooks.json and assets are the Antigravity DIST_ITEMS; without them the copy's plugin/ holds orphans with no source.
+const COPY = ['hooks', 'platform-configs', 'skills', 'commands', '.claude-plugin', 'scripts', 'plugin', '.github', 'plugin.json', 'hooks.json', 'assets'];
+// 29mq (the icon form): icon.png is a root DIST_ITEM now (it moved from .claude-plugin/); without it the copy's plugin/icon.png is an orphan.
+const COPY_FILES = ['LICENSE', 'NOTICE', 'icon.png'];
 
-function scratchRepo() {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clg-verify-')));
-  for (const d of COPY) fs.cpSync(path.join(repo, d), path.join(dir, d), { recursive: true });
-  for (const f of COPY_FILES) fs.cpSync(path.join(repo, f), path.join(dir, f));
+// CWK2-055: each kind of scratch repo is built ONCE per file run (lazily, on its first case) and every case copies its template into its own fresh folder, so a case
+// that mutates its tree never reaches the template or another case, and the eight-directory copy and the two git spawns are paid once, not per case.
+// Teardown of a tree git children just used: on Windows a git.exe that outlives its launcher by a few seconds still holds the tree, and one plain rmSync answers
+// EBUSY, EPERM or ENOTEMPTY (the retrying shape of scripts/release-notes.test.mjs removeTree). A tree still held past the budget throws: a real leak stays loud.
+// onRetry (default: nothing) is called once per retried attempt, with the refusal; the held-handle test below uses it to release its holder, so only a retry can succeed.
+function removeTree(dir, budgetMs = 30000, onRetry = () => {}) {
+  const until = Date.now() + budgetMs;
+  for (;;) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); return; } catch (e) {
+      if (!['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(e && e.code) || Date.now() >= until) throw e;
+      onRetry(e);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    }
+  }
+}
+const templates = [];
+test.after(() => { for (const d of templates) removeTree(d); });
+function makeTemplateDir(prefix) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  templates.push(dir);
   return dir;
 }
+let plainTemplate = null;
+function plainTemplateDir() {
+  if (plainTemplate) return plainTemplate;
+  const dir = makeTemplateDir('clg-verify-tpl-');
+  for (const d of COPY) fs.cpSync(path.join(repo, d), path.join(dir, d), { recursive: true });
+  for (const f of COPY_FILES) fs.cpSync(path.join(repo, f), path.join(dir, f));
+  return (plainTemplate = dir);
+}
+function copyTemplate(template) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clg-verify-')));
+  fs.cpSync(template, dir, { recursive: true });
+  return dir;
+}
+function scratchRepo() {
+  return copyTemplate(plainTemplateDir());
+}
 function run(dir) {
-  return spawnSync(process.execPath, [path.join(dir, 'scripts', 'verify.mjs')], { cwd: dir, encoding: 'utf8' });
+  return spawnSync(process.execPath, [path.join(dir, 'scripts', 'verify.mjs')], { cwd: dir, encoding: 'utf8', env: SANDBOX_ENV });
 }
 function writePluginDescription(dir, value) {
   const p = path.join(dir, '.claude-plugin', 'plugin.json');
@@ -47,7 +82,7 @@ test('verify.mjs negative path: an over-cap .claude-plugin/plugin.json descripti
     assert.strictEqual(over.status, 1, 'a plugin.json description over 1024 chars must FAIL with exit 1');
     assert.match(over.stdout, /\.claude-plugin\/plugin\.json: description 1025 chars exceeds the 1024-char cap/,
       'the FAIL line names the file, the exact length, and the cap');
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTree(dir); }
 });
 
 test('verify.mjs negative path: a truthy NON-STRING plugin.json description fails loud, never silently reads as 0 chars', () => {
@@ -60,7 +95,7 @@ test('verify.mjs negative path: a truthy NON-STRING plugin.json description fail
       assert.match(r.stdout, /\.claude-plugin\/plugin\.json: description is not a string \(got \w+\)/,
         `expected the non-string FAIL line for ${JSON.stringify(bad)}, got:\n${r.stdout}`);
     }
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTree(dir); }
 });
 
 test('verify.mjs negative path: a missing plugin.json description FAILs, does not pass as empty', () => {
@@ -70,7 +105,7 @@ test('verify.mjs negative path: a missing plugin.json description FAILs, does no
     const r = run(dir);
     assert.strictEqual(r.status, 1, 'an empty description must FAIL');
     assert.match(r.stdout, /\.claude-plugin\/plugin\.json: description missing/, r.stdout);
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTree(dir); }
 });
 
 // CWK-078 findings-back LOW-1: block 2.12 (the pointer gate) had ZERO automated
@@ -79,13 +114,19 @@ test('verify.mjs negative path: a missing plugin.json description FAILs, does no
 // gives the block a real git repo, a gitignored top-level entry, and a planted
 // citation into it.
 const POINTER_ROOT_DOCS = ['README.md', 'CONTRIBUTING.md', 'SECURITY.md', 'PRIVACY.md', 'CHANGELOG.md', '.gitignore'];
-function pointerScratchRepo() {
-  const dir = scratchRepo();
+let pointerTemplate = null;
+function pointerTemplateDir() {
+  if (pointerTemplate) return pointerTemplate;
+  const dir = makeTemplateDir('clg-verify-ptpl-');
+  fs.cpSync(plainTemplateDir(), dir, { recursive: true });
   for (const f of POINTER_ROOT_DOCS) fs.cpSync(path.join(repo, f), path.join(dir, f));
   const pointerEnv = gitEnv(path.dirname(dir)); // CWK-133/C-4 -- never inherit an ambient GIT_DIR
   spawnSync('git', ['init', '-q'], { cwd: dir, env: pointerEnv });
   spawnSync('git', ['add', '-A'], { cwd: dir, env: pointerEnv });
-  return dir;
+  return (pointerTemplate = dir);
+}
+function pointerScratchRepo() {
+  return copyTemplate(pointerTemplateDir());
 }
 
 test('verify.mjs block 2.12: a citation into a NEW gitignored top-level entry FAILs the gate, with NO directory ever created on disk -- the CLEAN-CLONE proof (CWK-078 LOW-1, re-proven pattern-based at CWK-079)', () => {
@@ -109,7 +150,7 @@ test('verify.mjs block 2.12: a citation into a NEW gitignored top-level entry FA
     const red = run(dir);
     assert.strictEqual(red.status, 1, 'a citation into a NEW gitignored top-level dir must FAIL even though the dir never existed on disk');
     assert.match(red.stdout, /README\.md cites `scratch-out\/notes\.md`, which lives under the gitignored `scratch-out\/`/, red.stdout);
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTree(dir); }
 });
 
 // CWK-079 F2: looksPathShaped's own comment (pointer-check.mjs) claims the non-local
@@ -143,7 +184,7 @@ test('CWK-079 non-locality: a shape-rejected citation planted ALONE under a giti
     assert.strictEqual(both.status, 1, 'both citations under the now-discovered root must FAIL');
     assert.match(both.stdout, /README\.md cites `scratch-lib\/lib`, which lives under the gitignored `scratch-lib\/`/, both.stdout);
     assert.match(both.stdout, /README\.md cites `scratch-lib\/notes\.md`, which lives under the gitignored `scratch-lib\/`/, both.stdout);
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTree(dir); }
 });
 
 // CWK-090 fix 2 -- RE-AIMED per the order's own instruction (a characterization test is
@@ -217,7 +258,7 @@ test('verify.mjs 2.12 pointers: CWK-090 fix 2 -- CHARACTERIZATION: a lone-CR .gi
     const verbose = spawnSync('git', ['check-ignore', '-v', '--stdin'], { cwd: dir, encoding: 'utf8', input: 'totally-fake-root/\n', env: probeEnv });
     assert.match(verbose.stdout, /\.gitignore:2:/,
       'the matching pattern must be the lone-CR line (line 2), naming the source unambiguously');
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTree(dir); }
 });
 
 // THE PROOFS THAT MUST RUN EVERYWHERE -- they assert OUR gate's behaviour, not the host
@@ -239,7 +280,7 @@ test('verify.mjs 2.12 pointers: CWK-090 fix 2 -- the injection-site probe loses 
       'the gate must never report the absent-root citation as gitignored -- the exact false FAIL the bare feed would have produced');
     assert.doesNotMatch(r.stdout, /FAIL.*totally-fake-root/,
       'the absent-root citation must not FAIL at all -- it is silently out of scope, not "gitignored" and not "does not resolve"');
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTree(dir); }
 });
 
 // CWK2-027: the gate checks the EXEC form. A shell-form hooks.json (a command string carrying ${CLAUDE_PLUGIN_ROOT}) FAILs it, and the pristine copy passes.
@@ -257,5 +298,41 @@ test('verify.mjs negative path: a shell-form hook entry in hooks/hooks.json FAIL
     assert.strictEqual(r.status, 1, 'a shell-form entry must FAIL with exit 1');
     assert.match(r.stdout, /FAIL hooks\.json does not wire SessionStart in exec form/);
     assert.match(r.stdout, /FAIL hooks\.json: shell-form or non-node command entries -- SessionStart:/);
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  } finally { removeTree(dir); }
+});
+
+// r15 LOW-1 (order 18a): every per-case teardown goes through removeTree. This proves the retry matters, by CAPABILITY (a probe), never by process.platform: a child
+// node process whose cwd is the folder holds a handle on it until removeTree's FIRST retry callback kills it (E1 t176, order 18c: a timer-released holder could let go between
+// the plain attempt and removeTree, so a single-attempt remover would pass). Where a plain rmSync of a held folder succeeds (POSIX), the leg is absent and the test skips
+// VISIBLY; where it is blocked (Windows: EBUSY, EPERM or ENOTEMPTY), one plain rmSync throws, and only a retried removeTree can remove the folder.
+test('verify.test teardown: a folder a child still holds is refused by one plain rmSync and removed by removeTree once the child exits (r15 LOW-1)', async (t) => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'clg-verify-held-')));
+  fs.writeFileSync(path.join(dir, 'held.txt'), 'x');
+  const child = spawn(process.execPath, ['-e', 'process.stdout.write("ready\\n"); setInterval(() => {}, 1000);'], { cwd: dir, timeout: 20000, killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'ignore'] });
+  const closed = new Promise((resolve) => child.on('close', resolve));
+  try {
+    await new Promise((resolve, reject) => {
+      child.stdout.once('data', resolve);
+      child.once('error', reject);
+      child.once('close', () => reject(new Error('the holder child exited before it was ready')));
+    });
+    let plain = null;
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { plain = e; }
+    if (plain === null) {
+      t.skip('a held handle does not block a delete on this volume');
+      return;
+    }
+    assert.ok(['EBUSY', 'EPERM', 'ENOTEMPTY'].includes(plain.code), 'one plain rmSync of a held folder throws a busy-class error, got ' + plain.code);
+    assert.ok(fs.existsSync(dir), 'the folder is still there after the refused delete');
+    let retries = 0;
+    removeTree(dir, 30000, () => { retries += 1; if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
+    assert.ok(retries >= 1, 'removeTree retried at least once, so the retry is what removed the folder');
+    assert.strictEqual(fs.existsSync(dir), false, 'removeTree returned with the folder gone');
+    await closed;
+    assert.strictEqual(child.signalCode, 'SIGKILL', 'the holder was released by the retry callback, not by a timer or the spawn timeout');
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await closed;
+    removeTree(dir);
+  }
 });

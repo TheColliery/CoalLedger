@@ -21,6 +21,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { SANDBOX_ENV } from '../test-sandbox.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -48,7 +49,7 @@ function runThroughJunction(baseDir, relScript, args, spawnOpts = {}) {
   const link = path.join(tmp, 'via-junction');
   try {
     fs.symlinkSync(baseDir, link, 'junction');
-    return spawnSync(process.execPath, [path.join(link, relScript), ...args], { encoding: 'utf8', ...spawnOpts });
+    return spawnSync(process.execPath, [path.join(link, relScript), ...args], { encoding: 'utf8', env: SANDBOX_ENV, ...spawnOpts });
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -101,7 +102,7 @@ test('emdash.mjs: --selftest through a junction still runs and reports PASS (the
 
 test('lang-mechanics.mjs: a scan through a junction still finds a planted ZH defect (the guard fired)', (t) => {
   if (!JUNCTION.ok) { t.skip(`junction unavailable on this box: ${JUNCTION.reason}`); return; }
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'clg-junction-lang-'));
+  const tmp = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'clg-junction-lang-'));
   try {
     const f = path.join(tmp, 'a.md');
     fs.writeFileSync(f, '你好,再见\n');

@@ -68,9 +68,14 @@ const DRIFT_LINE = "[CoalLedger] Docs memory-drift: documentation was edited thi
 // regression test "the satisfier SURVIVES a stop"). CoalMine avoids this with
 // its `.scanned` ACK-mtime machinery — overkill for a one-line advisory, so the
 // satisfier simply persists.
-// ponytail: the 0-byte sid-scoped `.docmemmoved` leftover is OS-tmp reaped —
-// the same accepted tmp ceiling as the AG conductor markers; port CoalMine's
+// The 0-byte sid-scoped `.docmemmoved` survives every Stop; the SessionEnd hook
+// (coalledger-session-end.js) removes it at the end of the session. Port CoalMine's
 // ACK machinery only if this tier ever needs re-nudging within a session.
+// 29po M-2: a regular file judged by its OWN entry (lstat, never stat): a link answers false, and so does any error.
+function isPlainFile(p) {
+  try { return fs.lstatSync(p).isFile(); } catch { return false; }
+}
+
 function cleanup(base) {
   try { fs.unlinkSync(base + '.docs'); } catch {}
 }
@@ -123,7 +128,9 @@ async function main() {
   const out = {};
   try {
     const root = findProjectRoot(cwd);
-    if (!fs.existsSync(base + '.docmemmoved') && fs.existsSync(path.join(root, 'MEMORY.md'))) {
+    // 29po M-2: the entry's OWN lstat, so a MEMORY.md link answers by the link and never by what it points at.
+    // A link (junction or symlink) is not a plain file, so it reads as absent here.
+    if (!fs.existsSync(base + '.docmemmoved') && isPlainFile(path.join(root, 'MEMORY.md'))) {
       // systemMessage, not hookSpecificOutput.additionalContext (board #82) —
       // additionalContext on Stop forces an extra agent turn that eats the
       // real result under -p --output-format json; systemMessage does not,
@@ -134,8 +141,9 @@ async function main() {
   } catch {}
 
   // Close this edit BATCH: drop .docs so the next Stop with no new doc edit
-  // stays silent (the satisfier persists — see cleanup). A crashed session's
-  // leftover is OS-tmp reaped, CoalLedger's accepted ceiling for its tmp markers.
+  // stays silent (the satisfier persists — see cleanup). The session's own markers
+  // go at SessionEnd; a crashed session's leftover is swept by a later SessionEnd
+  // once it is seven days old (scripts/lib/temp-sweep.mjs).
   cleanup(base);
   process.stdout.write(JSON.stringify(out)); // {} when not drifting (allow stop, no context)
 }

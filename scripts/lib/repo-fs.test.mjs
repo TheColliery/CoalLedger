@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { isContained, repoEntryKind, readRepoFileBounded, writeRepoFile, RepoWriteRefused, MAX_CONFIG_BYTES, MAX_DOC_BYTES } from './repo-fs.mjs';
+import { isContained, repoEntryKind, readRepoFileBounded, readRepoFileWithIdentity, writeRepoFile, mkdirRepoParents, RepoWriteRefused, MAX_CONFIG_BYTES, MAX_DOC_BYTES } from './repo-fs.mjs';
 
 function scratch(prefix) {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
@@ -174,6 +174,34 @@ test('readRepoFileBounded: root = null (a home file) still reads a plain file an
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+// 29kz (T-59): the identity read and the re-check go through ONE descriptor. Each leg below pins one branch of the
+// the identity read back as bigints, and the oversize refusal. (The compare-then-destroy re-check this file once tested is gone:
+// BB-533 moves the legacy file aside instead of comparing and deleting it.)
+const FIXED_MTIME_S = 1700000000; // whole seconds, so a restored mtime is exact in mtimeMs
+
+test('readRepoFileWithIdentity: returns the text and the identity of the descriptor it read, as bigints (dev, ino, size, mtimeMs)', () => {
+  const dir = scratch('cl-identity-read-');
+  try {
+    const f = path.join(dir, 'config.json');
+    fs.writeFileSync(f, '{"a":2}');
+    fs.utimesSync(f, FIXED_MTIME_S, FIXED_MTIME_S);
+    const got = readRepoFileWithIdentity(f, dir, MAX_CONFIG_BYTES);
+    const st = fs.statSync(f, { bigint: true });
+    assert.equal(got.text, '{"a":2}');
+    assert.deepEqual(got.identity, { dev: st.dev, ino: st.ino, size: st.size, mtimeMs: st.mtimeMs });
+    assert.equal(typeof got.identity.ino, 'bigint', 'the inode is a bigint: a Number rounds NTFS file IDs past 2^53');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('readRepoFileWithIdentity: an oversize file is SKIPPED (null), never a truncated identity-bearing read', () => {
+  const dir = scratch('cl-identity-over-');
+  try {
+    const f = path.join(dir, 'big.json');
+    fs.writeFileSync(f, 'z'.repeat(MAX_CONFIG_BYTES + 1));
+    assert.equal(readRepoFileWithIdentity(f, dir, MAX_CONFIG_BYTES), null);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 // MUTATION CHECK, scoped (not the full CoalMine 13-row table -- named, not silently
 // claimed complete): proves the GATE does real work on this box, by measuring what the
 // raw OS call does to a directory WITHOUT our function's help, then showing our
@@ -200,6 +228,20 @@ test('writeRepoFile: REPLACES an existing regular file (not an append, not a mer
     fs.writeFileSync(target, 'old');
     writeRepoFile(target, 'new', dir);
     assert.equal(fs.readFileSync(target, 'utf8'), 'new');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// E2 TM3 (29nd): a NEW file takes the platform's default mode, the same one a plain write gets. The temp open passes no mode, so
+// it is 0o666 before the umask on POSIX; this pins that, so a later explicit mode on the temp cannot widen a new config unnoticed.
+test('writeRepoFile: a brand-new file takes the same mode a plain write gets (POSIX; visibly skipped on Windows, where mode bits are not the access model)', (t) => {
+  if (process.platform === 'win32') { t.skip('Windows: POSIX mode bits are not the access model here'); return; }
+  const dir = scratch('cl-write-newmode-');
+  try {
+    const baseline = path.join(dir, 'plain.json');
+    const target = path.join(dir, 'config.json');
+    fs.writeFileSync(baseline, 'x');
+    writeRepoFile(target, 'x', dir);
+    assert.equal(fs.statSync(target).mode & 0o777, fs.statSync(baseline).mode & 0o777);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -281,6 +323,26 @@ test('writeRepoFile: EPERM on rename falls back to an in-place write on a plain 
     } finally { fs.renameSync = real; }
     assert.ok(called, 'the fault must actually have fired for this test to mean anything');
     assert.equal(fs.readFileSync(target, 'utf8'), 'new-via-fallback');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// 29hy part 2 (c), CoalMine 02dff20 / CoalLedger r12 F12: the EPERM fallback truncates the file BEFORE it writes through the fd. A
+// shorter replacement over a longer file must not keep the old tail (a JSON reader would call the file malformed). The fallback
+// test above writes a LONGER replacement, so it never exercised the truncate. MUTANT: delete the fs.ftruncateSync(wfd, 0) line in
+// writeRepoFile's fallback -- this test must go red. (The current code already truncates: this test is the missing witness, not a fix.)
+test('writeRepoFile EPERM fallback truncates first: a shorter replacement leaves no stale tail (fault-injected)', () => {
+  const dir = scratch('cl-write-eperm-tail-');
+  try {
+    const target = path.join(dir, 'config.json');
+    fs.writeFileSync(target, '{"longer":"original content that is well past the replacement"}');
+    const real = fs.renameSync;
+    let called = false;
+    fs.renameSync = (...a) => { called = true; const e = new Error('EPERM: simulated'); e.code = 'EPERM'; throw e; };
+    try {
+      writeRepoFile(target, '{}', dir);
+    } finally { fs.renameSync = real; }
+    assert.ok(called, 'the fault must actually have fired for this test to mean anything');
+    assert.equal(fs.readFileSync(target, 'utf8'), '{}', 'exact bytes: nothing of the longer original survives');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -662,4 +724,142 @@ test('repoEntryKind 14a: a FILE symlink that stays inside root but leaves its ow
     fs.symlinkSync(path.join(root, 'elsewhere', 'real.json'), path.join(root, 'coal', 'c.json'), 'file');
     assert.equal(repoEntryKind(path.join(root, 'coal', 'c.json'), root), 'other');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+// ---- 16f unit A (CWK2-042): mkdirRepoParents -- the chain from the project root is judged with lstat BEFORE any folder is made ----
+// A link at any existing component is refused wherever it points (the same literal pin as the 15b read side); each missing component is made one at a time
+// with a plain mkdir (never recursive across an unchecked chain) and re-checked after it is made; a refused target makes nothing.
+function mkdirChainRoot(prefix) { return scratch(prefix); }
+test('mkdirRepoParents 16f A: creates every missing component inside root, one level at a time', () => {
+  const root = mkdirChainRoot('cl-mkd-ok-');
+  try {
+    mkdirRepoParents(path.join(root, '.claude', 'coal'), root);
+    assert.ok(fs.statSync(path.join(root, '.claude', 'coal')).isDirectory());
+    mkdirRepoParents(path.join(root, '.claude', 'coal'), root); // idempotent on an existing chain
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+test('mkdirRepoParents 16f A: dir === root is a no-op, and root = null makes the folder as the home-file caller needs', () => {
+  const root = mkdirChainRoot('cl-mkd-root-');
+  const home = mkdirChainRoot('cl-mkd-null-');
+  try {
+    mkdirRepoParents(root, root);
+    mkdirRepoParents(path.join(home, 'a', 'b'), null);
+    assert.ok(fs.statSync(path.join(home, 'a', 'b')).isDirectory());
+  } finally { fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(home, { recursive: true, force: true }); }
+});
+test('mkdirRepoParents 16f A: a folder outside root lexically is refused and nothing is made', () => {
+  const root = mkdirChainRoot('cl-mkd-lex-');
+  const outside = mkdirChainRoot('cl-mkd-lexout-');
+  try {
+    assert.throws(() => mkdirRepoParents(path.join(outside, 'x'), root), RepoWriteRefused);
+    assert.throws(() => mkdirRepoParents(path.join(root, '..', path.basename(outside), 'y'), root), RepoWriteRefused);
+    assert.deepStrictEqual(fs.readdirSync(outside), []);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(outside, { recursive: true, force: true }); }
+});
+test('mkdirRepoParents 16f A: a FILE at a component is refused (not a directory) and nothing is made behind it', () => {
+  const root = mkdirChainRoot('cl-mkd-file-');
+  try {
+    fs.writeFileSync(path.join(root, '.claude'), 'x');
+    assert.throws(() => mkdirRepoParents(path.join(root, '.claude', 'coal'), root), RepoWriteRefused);
+    assert.strictEqual(fs.readFileSync(path.join(root, '.claude'), 'utf8'), 'x');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+for (const [type, label] of [['junction', 'junction'], ['dir', 'directory symlink']]) {
+  const ok = canLinkDirKind(type);
+  for (const [where, plant, chain] of [
+    ['the first component', (root, target) => fs.symlinkSync(target, path.join(root, '.claude'), type), ['.claude', 'coal']],
+    ['the second component', (root, target) => { fs.mkdirSync(path.join(root, '.claude')); fs.symlinkSync(target, path.join(root, '.claude', 'coal'), type); }, ['.claude', 'coal', 'deep']],
+  ]) {
+    test(`mkdirRepoParents 16f A: a ${label} at ${where} pointing OUTSIDE is refused and nothing is made outside (capability-gated)`, (t) => {
+      if (!ok) { t.skip(`this seat cannot create a ${label} on this box`); return; }
+      const root = mkdirChainRoot('cl-mkd-link-');
+      const outside = mkdirChainRoot('cl-mkd-linkout-');
+      try {
+        plant(root, outside);
+        assert.throws(() => mkdirRepoParents(path.join(root, ...chain), root), RepoWriteRefused);
+        assert.deepStrictEqual(fs.readdirSync(outside), [], 'a refused target makes nothing outside');
+      } finally { fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(outside, { recursive: true, force: true }); }
+    });
+  }
+  test(`mkdirRepoParents 16f A: a ${label} whose target stays INSIDE root is refused too, wherever it points (capability-gated)`, (t) => {
+    if (!ok) { t.skip(`this seat cannot create a ${label} on this box`); return; }
+    const root = mkdirChainRoot('cl-mkd-linkin-');
+    try {
+      fs.mkdirSync(path.join(root, 'shared'));
+      fs.symlinkSync(path.join(root, 'shared'), path.join(root, '.claude'), type);
+      assert.throws(() => mkdirRepoParents(path.join(root, '.claude', 'coal'), root), RepoWriteRefused);
+      assert.deepStrictEqual(fs.readdirSync(path.join(root, 'shared')), []);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
+}
+test('mkdirRepoParents 16f A: a root reached THROUGH a link still works (the root itself is not walked)', (t) => {
+  if (!canLinkDirKind('junction')) { t.skip('this seat cannot create a junction on this box'); return; }
+  const real = mkdirChainRoot('cl-mkd-viaroot-');
+  const holder = mkdirChainRoot('cl-mkd-viaholder-');
+  try {
+    const linked = path.join(holder, 'proj');
+    fs.symlinkSync(real, linked, 'junction');
+    mkdirRepoParents(path.join(linked, '.claude', 'coal'), linked);
+    assert.ok(fs.statSync(path.join(real, '.claude', 'coal')).isDirectory());
+  } finally { fs.rmSync(real, { recursive: true, force: true }); fs.rmSync(holder, { recursive: true, force: true }); }
+});
+
+// ---- 16f bounce 1 (INSPECT LOW-1, LOW-2): the outside-root test is on the first path SEGMENT; the folder refusals tell the user what to do for a folder ----
+test('16f B1 LOW-1: a real child folder named `..cfg` is inside the root (mkdirRepoParents makes it), and the same chain is still refused as outside when it climbs', () => {
+  const root = scratch('cl-dd-root-');
+  const outside = scratch('cl-dd-out-');
+  try {
+    mkdirRepoParents(path.join(root, '..cfg', 'coal'), root);
+    assert.ok(fs.statSync(path.join(root, '..cfg', 'coal')).isDirectory(), 'a `..cfg` child folder is made inside the project');
+    assert.throws(() => mkdirRepoParents(path.join(root, '..', path.basename(outside), 'x'), root), RepoWriteRefused, 'a real `..` climb out of the root is refused');
+    assert.throws(() => mkdirRepoParents(path.resolve(root, '..'), root), RepoWriteRefused, 'the parent of the root itself is outside');
+    assert.deepStrictEqual(fs.readdirSync(outside), []);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(outside, { recursive: true, force: true }); }
+});
+test('16f B1 LOW-1: isContained and the read-side folder pin (repoEntryKind) accept a `..cfg` child and still refuse a climb', () => {
+  const root = scratch('cl-dd-read-');
+  const outside = scratch('cl-dd-readout-');
+  try {
+    fs.mkdirSync(path.join(root, '..cfg'));
+    fs.writeFileSync(path.join(root, '..cfg', 'a.json'), '{}');
+    fs.writeFileSync(path.join(root, '..cfgfile'), '{}');
+    assert.strictEqual(isContained(path.join(root, '..cfg', 'a.json'), root), true);
+    assert.strictEqual(isContained(path.join(root, '..cfgfile'), root), true);
+    assert.strictEqual(isContained(path.join(root, '..', 'elsewhere'), root), false, 'a climb is outside');
+    assert.strictEqual(isContained(root, root), false, 'the root itself is not contained, as before');
+    assert.strictEqual(repoEntryKind(path.join(root, '..cfg', 'a.json'), root), 'file', 'the folder pin does not read ..cfg as a climb');
+    assert.strictEqual(readRepoFileBounded(path.join(root, '..cfg', 'a.json'), root, 100), '{}');
+    fs.writeFileSync(path.join(outside, 'f.json'), '{}');
+    assert.strictEqual(repoEntryKind(path.join(root, '..', path.basename(outside), 'f.json'), root), 'other', 'an EXISTING entry reached by a climb is still refused');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); fs.rmSync(outside, { recursive: true, force: true }); }
+});
+test('16f B1 LOW-2: a folder-chain refusal tells the user to fix the folder, never to "replace it with a regular file"; a file target keeps its own text', () => {
+  const root = scratch('cl-dd-msg-');
+  try {
+    fs.writeFileSync(path.join(root, '.claude'), 'x');
+    let folderMsg = '';
+    try { mkdirRepoParents(path.join(root, '.claude', 'coal'), root); } catch (e) { folderMsg = e.message; }
+    assert.match(folderMsg, /\[refused\].*\.claude.*not a directory/);
+    assert.match(folderMsg, /real folder/);
+    assert.doesNotMatch(folderMsg, /regular file/);
+    fs.mkdirSync(path.join(root, 'd'));
+    let fileMsg = '';
+    try { writeRepoFile(path.join(root, 'd'), 'x', root); } catch (e) { fileMsg = e.message; }
+    assert.match(fileMsg, /regular file/, 'a refusal about a FILE target keeps the file text');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+// 29po M-1 (bounce 3): the walk up to the root is decided by path.relative, never a string compare. On Windows path.relative
+// folds drive-letter case, so a root spelled with the drive letter's case flipped must still give the same answer for an absent
+// path that lies directly under it. Capability-gated: skipped visibly where the flipped spelling is not the same folder.
+test('29po M-1: an absent root-level path is missing under a root whose drive letter is spelled in the other case (capability-gated)', (t) => {
+  const real = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cl-29po-case-')));
+  t.after(() => fs.rmSync(real, { recursive: true, force: true }));
+  const flip = /^[A-Z]:/.test(real) ? real[0].toLowerCase() + real.slice(1) : /^[a-z]:/.test(real) ? real[0].toUpperCase() + real.slice(1) : null;
+  if (flip == null) { t.skip('no drive letter to flip (probe: the root has no drive letter)'); return; }
+  let same = false;
+  try { const a = fs.statSync(real, { bigint: true }); const b = fs.statSync(flip, { bigint: true }); same = a.dev === b.dev && a.ino === b.ino; } catch {}
+  if (!same) { t.skip('the flipped drive-letter spelling does not resolve to the same folder on this volume (probe: stat dev and ino)'); return; }
+  assert.strictEqual(repoEntryKind(path.join(real, 'gone.md'), flip), 'missing', 'a root-level absent path under the flipped root is missing');
+  assert.strictEqual(repoEntryKind(path.join(real, 'docs', 'gone.md'), flip), 'missing', 'the same for an absent path one folder down (control)');
 });
