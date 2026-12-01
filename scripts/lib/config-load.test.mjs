@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
 import * as configLoad from './config-load.mjs';
 import { globalConfigPath, findProjectRoot, projectConfigCandidates, projectConfigPath, loadMergedConfig } from './config-load.mjs';
 // UMB-133: imported as a namespace member so the notices tests below go RED
@@ -1151,4 +1152,35 @@ test('29po X4: a candidate config behind a .claude junction to an outside folder
   fs.rmSync(target);
   const absent = configNotices(repo, home);
   assert.deepEqual(absent, present, 'the same notices whether or not the candidate exists behind the link');
+});
+
+// 32a U6 (R-034, the .native half only; node/runtime.md section 4: fs.realpathSync.native expands a Windows 8.3 short name, plain fs.realpathSync does not).
+// findProjectRoot stops at home by comparing physical folders: a start folder spelled with an 8.3 name never equals home, so the walk climbs past it.
+// RED: the marker planted ABOVE home is returned. The lexical fallback in physicalDir is kept as it is (a rule question, not this unit).
+// The 8.3 spelling comes from the shell's ShortPath, probed live; skipped visibly on a volume that makes no 8.3 name for the sandbox folder.
+function shortPathOf(dir) {
+  if (process.platform !== 'win32') return null;
+  try {
+    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+      '(New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:P).ShortPath'],
+    { env: { ...process.env, P: dir }, encoding: 'utf8', timeout: 20000 }).trim();
+    return out && out !== dir ? out : null;
+  } catch { return null; }
+}
+test('findProjectRoot U6: a start folder spelled with an 8.3 name stops at home and never returns a marker above it (Windows 8.3 probed; skipped visibly otherwise)', (t) => {
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'clg-u6-long-name-')));
+  try {
+    const home = path.join(base, 'home');
+    const proj = path.join(home, 'proj');
+    fs.mkdirSync(proj, { recursive: true });
+    fs.writeFileSync(path.join(base, '.coalledger.json'), '{}'); // a marker ABOVE home: a walk that passes home returns it
+    assert.strictEqual(findProjectRoot(proj, home), proj, 'control: the long spelling stops at home and falls back to startDir');
+    const shortBase = shortPathOf(base);
+    if (!shortBase || !fs.existsSync(path.join(shortBase, 'home', 'proj'))) {
+      t.skip('this volume makes no 8.3 short name for the sandbox folder (probed with ShortPath)');
+      return;
+    }
+    const startDir = path.join(shortBase, 'home', 'proj');
+    assert.strictEqual(findProjectRoot(startDir, home), startDir, 'the walk stops AT home and falls back to startDir; the marker above home is never returned');
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });

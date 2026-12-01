@@ -28,8 +28,10 @@ export function globalConfigPath(home = os.homedir()) {
 // realpath a dir to its PHYSICAL path, falling back to a lexical resolve if
 // realpath throws (an absent dir has no realpath). Fail-open is correct here —
 // this feeds a read-only COMPARE, not a delete (SKILL-REPO-PATTERN CI rules).
+// 32a U6 (R-034, the .native half only): fs.realpathSync.native expands a Windows 8.3 short name; plain fs.realpathSync leaves it, so a start folder
+// spelled with a short name never matched home and the walk climbed past it (node/runtime.md section 4). The lexical fallback is kept as it is.
 export function physicalDir(p) {
-  try { return fs.realpathSync(p); } catch { return path.resolve(p); }
+  try { return fs.realpathSync.native(p); } catch { return path.resolve(p); }
 }
 
 // Fixed agent-dir search order (namespace campaign #69+#39, owner-designated
