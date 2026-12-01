@@ -2,6 +2,12 @@
 
 All notable changes to CoalLedger are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [SemVer](https://semver.org/) (the version lives in `.claude-plugin/plugin.json`).
 
+## [Unreleased]
+
+### Fixed
+- **`scripts/verify.mjs` loads its libs inside the checks, so a missing lib is a FAIL line, not a crash.** A static import of a `scripts/lib` module resolved before any check ran, so one missing lib killed the gate with `ERR_MODULE_NOT_FOUND` and printed no FAIL line and no summary. Each check now loads the libs it uses inside its own `try`, and a broken lib becomes that check's FAIL line. — test: `scripts/verify-cold-start.test.mjs`.
+- **`scripts/verify.mjs`, `scripts/configure.mjs` and `scripts/lib/pointer-check.mjs` bound their git spawns, and a timeout is named, never read as "not tracked".** A git spawn with no deadline could hang the gate or the migration, and a spawn that timed out read as an answer. The gate's `git ls-files` and `git check-ignore` now carry a 30000 ms deadline (`GIT_SPAWN_TIMEOUT_MS`, in `scripts/lib/git-answer.mjs`); one that hits it is a FAIL line saying git did not answer, not a SKIP. `configure.mjs` gives its tracked probe 10000 ms; if git does not answer, the migration still runs and a stderr warning says it is not known whether the legacy file is tracked. — test: `scripts/git-timeout.test.mjs`; its two end-to-end legs run only where a fake git can be put on PATH (POSIX, where CI runs them) and skip by name elsewhere.
+
 ## [0.17.0-beta.26] - 2026-11-27
 
 checkpoints copy files aside; configure refuses a folder or link backup
