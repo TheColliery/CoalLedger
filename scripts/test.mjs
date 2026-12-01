@@ -19,6 +19,7 @@ const TESTS = [
   'scripts/lib/config-load.test.mjs',
   'scripts/lib/md-ast.test.mjs',
   'scripts/lib/md-checks.test.mjs',
+  'scripts/lib/md-nesting.test.mjs',
   'scripts/lib/doc-read-root.test.mjs',
   'scripts/test-sandbox.test.mjs',
   'scripts/lib/conductor.test.mjs',

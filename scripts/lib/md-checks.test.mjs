@@ -412,8 +412,11 @@ test('M2: an indented tab-led or four-space fence line inside the list item is s
   assert.ok(flaggedAfter(['- ```', '   ```', '  \t```', '    ```']));
 });
 
-test('M2 (class L): a column-0 fence after a counted region is counted, not skipped: flagged (the parser reads it as code, an over-report kept on purpose)', () => {
-  assert.ok(flaggedAfter(['- ```', '   ```', '```\r']));
+// T-117 (32a), a named change: the parser reads a column-0 fence after a closed list item as a NEW root fence, so the quote
+// levels after it are code, not nesting. The old assertion (flagged, "an over-report kept on purpose") was wrong under the
+// parser's own cap, which is the only depth that counts now. Flipped to silent.
+test('M2 (class L, T-117): a column-0 fence after a counted region opens a root fence the parser reads as code: not flagged', () => {
+  assert.ok(!flaggedAfter(['- ```', '   ```', '```\r']));
 });
 
 // The reviewer's under-report (r46b, the harness's U+2028 document): a column-0 closer-like line after an indented fence.
@@ -421,8 +424,11 @@ test('M2 r46b: a column-0 fence after an indented fence and a U+2028 line is cou
   assert.ok(flaggedAfter(['- ```', '```' + String.fromCharCode(32) + String.fromCharCode(8232), '   ```', '````']));
 });
 
-test('M2 (class L): a one-space fence after a list marker is counted (flagged): the parser reads it as top-level, so this is an over-report kept on purpose', () => {
-  assert.ok(flaggedAfter(['- ```', ' ```']));
+// T-117 (32a), a named change: a one-space fence after a list marker opens a ROOT fence (the item closes), which holds the quote
+// levels after it as code. The parser builds no nesting there, so the guard must agree: not flagged. Was flagged as an
+// over-report kept on purpose; the parser's cap is now the only depth that counts.
+test('M2 (T-117): a one-space fence after a list marker opens a root fence the parser reads as code: not flagged', () => {
+  assert.ok(!flaggedAfter(['- ```', ' ```']));
 });
 
 // M2 r46b (class L): a fence indented under a list item is counted, not skipped, so the nesting after it is never hidden.

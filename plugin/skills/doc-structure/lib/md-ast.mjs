@@ -323,6 +323,10 @@ function parseDelimiterRow(text) {
 // The parser
 // ---------------------------------------------------------------------------
 
+// T-117 (32a): the container nesting cap, enforced where the nesting is BUILT (step 4 below). One constant; md-checks.mjs
+// reads it. A document nested past it is refused with err.code = 'MD_TOO_NESTED' and err.depth = the first frame over the cap.
+export const MAX_CONTAINER_DEPTH = 200;
+
 export function parseMarkdown(src) {
   let input = String(src);
   let bomOffset = 0;
@@ -339,6 +343,16 @@ export function parseMarkdown(src) {
   let leaf = null;
 
   const top = () => open[open.length - 1];
+  // T-117: a blockquote or list item opened now sits at (open blockquote and item frames) + 1. Past the cap it is refused.
+  function refuseIfTooNested() {
+    const depth = open.reduce((n, fr) => (fr.kind === 'blockquote' || fr.kind === 'item' ? n + 1 : n), 0) + 1;
+    if (depth > MAX_CONTAINER_DEPTH) {
+      const err = new Error(`container nesting reaches ${depth} levels (> ${MAX_CONTAINER_DEPTH})`);
+      err.code = 'MD_TOO_NESTED';
+      err.depth = depth;
+      throw err;
+    }
+  }
   const container = () => top().node;
 
   function touchEnds(endOffset) {
@@ -560,6 +574,7 @@ export function parseMarkdown(src) {
       if (ch === '>') {
         closeLeaf();
         while (top().kind === 'list') closeTo(open.length - 1); // a bq at list level closes the list
+        refuseIfTooNested();
         const node = appendNode({ type: 'blockquote', children: [], position: { start: pt(L.start + s.p), end: pt(L.end) } });
         open.push({ kind: 'blockquote', node, lastEnd: L.end });
         p = s.p + 1;
@@ -591,6 +606,7 @@ export function parseMarkdown(src) {
           open.push(listFrame);
         }
         if (listFrame.blankSeen) { listFrame.loose = true; listFrame.blankSeen = false; }
+        refuseIfTooNested();
         const itemNode = { type: 'listItem', spread: false, checked: null, children: [], position: { start: pt(L.start + s.p), end: pt(L.end) } };
         listFrame.node.children.push(itemNode);
         open.push({ kind: 'item', node: itemNode, lastEnd: L.end, contentCol: item.contentCol, hadContent: !item.empty });

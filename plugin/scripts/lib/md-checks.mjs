@@ -46,14 +46,17 @@
 //                       doc with deep container nesting is a SEPARATE
 //                       parser-DoS vector, gated by doc-too-nested below
 //                       (board U13/F1)
-//   doc-too-nested      pre-parse short-circuit: blockquote/list container
-//                       nesting over MAX_CONTAINER_DEPTH is refused, never
-//                       parsed — deep container-marker runs (any mix of
-//                       `>`, `-`/`+`/`*`, `N.`/`N)`, NOT blockquote alone)
-//                       make the block parser go super-linear (measured:
-//                       30,000 markers ~38s) well under MAX_DOC_BYTES;
-//                       fence-aware (never fires on `>` inside a fenced
-//                       code block); a try/catch around parseMarkdown is
+//   doc-too-nested      blockquote/list container nesting over MAX_CONTAINER_DEPTH
+//                       is refused by the PARSER (md-ast.mjs, err.code
+//                       MD_TOO_NESTED) and mapped here by that code (T-117):
+//                       deep container-marker runs (any mix of `>`,
+//                       `-`/`+`/`*`, `N.`/`N)`, NOT blockquote alone) make the
+//                       block parser go super-linear (measured: 30,000 markers
+//                       ~38s) well under MAX_DOC_BYTES. The refusal is where the
+//                       nesting is built, so the guard and the parser cannot
+//                       disagree (the old per-line guard could, and did, in
+//                       every B-row of scratchpad/32a/r-class.md);
+//                       a try/catch around parseMarkdown is
 //                       the backstop for whatever this guard doesn't
 //                       enumerate (board U13/F1, corrected in the
 //                       findings-back round: the first version was
@@ -94,7 +97,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseMarkdown, walk, textContent, makeSlugger, githubSlug } from './md-ast.mjs';
+import { parseMarkdown, walk, textContent, makeSlugger, githubSlug, MAX_CONTAINER_DEPTH } from './md-ast.mjs';
 import { readRepoFileBounded, repoEntryKind, docReadRoot, readRunList, runListLine, listPathCli, MAX_DOC_BYTES as IO_CEILING_BYTES } from './repo-fs.mjs';
 
 const SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
@@ -152,119 +155,10 @@ export function collectAnchors(root) {
 // READMEs/specs sit far under this.
 const MAX_DOC_BYTES = 512 * 1024; // 512 KB
 
-// board U13/F1: nested container markers (blockquote `>`, list `-`/`+`/`*`/
-// `N.`/`N)`) build one AST level each, and the block parser's own container-
-// matching goes SUPER-LINEAR against a deep `open` stack well under
-// MAX_DOC_BYTES — measured live: an 8,004-byte doc (0.016x the cap) took
-// ~1.9s, 30,000 markers (59 KB) took ~38s. This is a WIDTH (CPU-time)
-// hazard, not the depth/stack-overflow one below (that one is now closed at
-// its root — see walk()'s own header in md-ast.mjs), and MAX_DOC_BYTES alone
-// cannot catch it (both docs are tiny).
-//
-// CORRECTED (board U13/F1 findings-back, INSPECT-caught): the first version
-// of this guard only counted a leading `>` run, ANCHORED at line start. Two
-// real defects, one root cause (a pre-parse scan that was simultaneously
-// too NARROW and too BROAD):
-//   H1 — too narrow: `'- ' + '>'.repeat(N)` (a list marker before the `>`
-//        run) was INVISIBLE to the old regex — the exact super-linear
-//        vector this guard exists to close, still reachable through any
-//        container-marker prefix, not only a bare blockquote.
-//   M1 — too broad: `>` characters inside a FENCED CODE BLOCK are literal
-//        text, not container markers, but the old scan was fence-blind and
-//        cry-wolfed on ordinary fenced content — worse, because the finding
-//        RETURNS EARLY, every real finding in that document was silently
-//        dropped along with it.
-// Fixed by tracking fence state in the SAME single pass (never scanning
-// containers while fenced — an unclosed fence swallows to EOF exactly as
-// the real parser does, so this stays behaviorally aligned, not a bypass)
-// and by counting ANY run of container-opening markers at line start
-// (blockquote OR list, mixed and nested), not `>` alone. Still O(doc
-// length) worst case, and SHORT-CIRCUITS the instant one line's depth
-// crosses the cap — the pathological case (huge N) is now the FASTEST
-// case, not the slowest.
-//
-// Known limit (honest ceiling, findings-back LOW-1): fenceLineOf is
-// start-anchored, so a fence nested INSIDE a container (e.g. a fenced block
-// opened after a leading `> `) is never tracked as a fence — its contents
-// still get scanned as container markers. A container-nested fence holding
-// 201+ markers on one line can therefore still false-fire doc-too-nested.
-// Direction is SAFE: this can only make the guard OVER-count (a false
-// refusal), never under-count (never a bypass) — the unfenced-scanning
-// fallback is the same "when unsure, count it" behavior this guard already
-// has everywhere else. Real container-nested fences with that many markers
-// on one line are not a realistic document shape; closing this properly
-// needs real container-state tracking pre-parse, which is the parser's own
-// job and defeats the point of a cheap O(lines) scan.
-const MAX_CONTAINER_DEPTH = 200; // defensible per-doc: a real 12-level email-quote thread scans 0 findings in 0ms; 200 is ~17x that headroom, and the crash floor this guard backstops sits far higher (~4,000-5,000 markers) — the number is chosen for realistic-document headroom, not to chase either floor (see the try/catch backstop below for the crash axis; this guard's own job is the CPU-time axis, whose floor is materially LOWER — measured live: 278ms already at 3,000 markers on the pre-fix bypass path)
-// A fence line (opener or closer): at most three SPACES of indent (a tab is at least four columns, so a tab-led line is
-// indented code), then a run of one fence character of three or more, then the rest of the line as `info`. Scanned, not
-// matched, so the run is read once. The parser's `.` matches no CR and no U+2028/U+2029, so a line whose `info` holds one
-// is not a fence line at all: the guard does the same, or it would hide container markers the parser still sees.
-// True when the text holds a CR, U+2028 or U+2029: the characters the parser's `.` never matches.
-function hasLineBreakChar(text) {
-  for (let k = 0; k < text.length; k++) {
-    const c = text.charCodeAt(k);
-    if (c === 13 || c === 0x2028 || c === 0x2029) return true;
-  }
-  return false;
-}
-function fenceLineOf(line) {
-  let i = 0;
-  while (i < 3 && line.charCodeAt(i) === 32) i++;
-  const ch = line[i];
-  if (ch !== '`' && ch !== '~') return null;
-  let j = i;
-  while (line[j] === ch) j++;
-  if (j - i < 3) return null;
-  const info = line.slice(j);
-  if (hasLineBreakChar(info)) return null;
-  return { ch, len: j - i, info };
-}
-const CONTAINER_OPENER_RE = /[ \t]{0,3}(?:>[ \t]?|[-+*][ \t]|[0-9]{1,9}[.)][ \t])/y; // sticky — advances lastIndex on match, never zero-length
-// A list marker: up to three spaces, then a bullet or a number and its delimiter, then a space, a tab or the end of the line.
-const LIST_MARKER_RE = /^[ \t]{0,3}(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$)/;
-// The guard's rule for a fence region (M2, class L): a region is code, and its markers are skipped, only when the parser
-// cannot put it inside a container. A column-0 opener is never inside a list item (a fence cannot be lazy, and a list item's
-// content is indented). An opener indented one to three spaces is code only before any list marker has been seen: after one,
-// it may sit inside a list item, which the guard cannot place, so its markers are counted (fail toward counting).
-function maxContainerDepth(src) {
-  let max = 0;
-  let fenceChar = null; // a region treated as code: its markers are skipped
-  let fenceLen = 0;
-  let countFence = null; // a region not placed, so its markers are counted; its closer is still recorded, so nothing after it is misread as an opener
-  let listSeen = false;
-  for (const raw of src.split('\n')) {
-    // The parser's splitLines strips one trailing CR per line (md-ast.mjs), so the guard reads a CRLF opener the same way: fenceLineOf refuses an info string with a CR.
-    const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
-    const fl = fenceLineOf(line);
-    if (fenceChar) {
-      // The parser closes a fence only on a run of its character, at least as long as the opener's, then nothing but spaces or tabs.
-      if (fl && fl.ch === fenceChar && fl.len >= fenceLen && /^[ \t]*$/.test(fl.info)) { fenceChar = null; fenceLen = 0; }
-      continue; // inside a fence: `>` etc. here is literal code text, never a container marker
-    }
-    if (countFence) {
-      // Only an indented closer ends a counted region. A column-0 fence-like line may be the parser's new opener or its closer,
-      // so it neither ends the region nor opens a skipped one: counting it is the safe side (class L).
-      if (line[0] === ' ' && fl && fl.ch === countFence.ch && fl.len >= countFence.len && /^[ \t]*$/.test(fl.info)) countFence = null;
-    } else {
-      // A backtick opener whose info string holds a backtick is not a fence (the parser's own rule): its line is counted like any other.
-      const isFenceOpener = fl && !(fl.ch === '`' && fl.info.includes('`'));
-      if (isFenceOpener) {
-        if (line[0] !== ' ' || !listSeen) { fenceChar = fl.ch; fenceLen = fl.len; continue; } // opening fence line itself isn't scanned either
-        countFence = { ch: fl.ch, len: fl.len }; // indented under a possible list item: counted, not skipped
-      }
-    }
-    CONTAINER_OPENER_RE.lastIndex = 0;
-    let depth = 0;
-    while (CONTAINER_OPENER_RE.test(line)) {
-      depth++;
-      if (depth > MAX_CONTAINER_DEPTH) return depth; // short-circuit: no need to keep counting once over cap
-    }
-    if (depth > max) max = depth;
-    if (LIST_MARKER_RE.test(line)) listSeen = true;
-  }
-  return max;
-}
+// T-117 (32a): the nesting cap is enforced where the parser builds the nesting (md-ast.mjs,
+// MAX_CONTAINER_DEPTH, refused with err.code MD_TOO_NESTED). checkDocument maps that refusal to doc-too-nested.
+// The per-line guard that stood here was a second, approximate parser: every shape where its line model
+// disagreed with the parser was a bypass (T-117, class study scratchpad/32a/r-class.md).
 
 // The decoded target leaves the document's tree: drive-absolute or drive-relative (C:x), rooted (\x, /x), UNC or
 // network (\\server, //server), and the \\?\ and \\.\ device forms. path.win32 covers the rooted and UNC cases on any host.
@@ -314,12 +208,6 @@ export function checkDocument(src, opts = {}) {
   if (typeof src === 'string' && src.slice(0, 8000).includes('\0')) {
     return [{ check: 'doc-unreadable', line: 1, column: 1, message: 'document contains a NUL byte in its first 8000 characters — likely binary or corrupted, not scannable as markdown' }];
   }
-  if (typeof src === 'string') {
-    const depth = maxContainerDepth(src);
-    if (depth > MAX_CONTAINER_DEPTH) {
-      return [{ check: 'doc-too-nested', line: 1, column: 1, message: `container nesting (blockquote/list) reaches at least ${depth} levels (> ${MAX_CONTAINER_DEPTH}) — too deep for a structural scan; deep nesting makes parsing pathologically slow/unsafe well before this document is otherwise large` }];
-    }
-  }
   // Backstop for any depth/structure pathology this guard did not enumerate
   // (board U13/F1's own note: the guard above is scoped to the ONE
   // reproduced vector; this catches whatever comes next). A parse failure
@@ -330,6 +218,10 @@ export function checkDocument(src, opts = {}) {
   try {
     root = parseMarkdown(src);
   } catch (e) {
+    // T-117: the parser refuses a document nested past MAX_CONTAINER_DEPTH with a typed code. It is the same finding the old pre-parse guard gave, keyed on the code, never the message.
+    if (e && e.code === 'MD_TOO_NESTED') {
+      return [{ check: 'doc-too-nested', line: 1, column: 1, message: `container nesting (blockquote/list) reaches at least ${e.depth} levels (> ${MAX_CONTAINER_DEPTH}) — too deep for a structural scan; deep nesting makes parsing pathologically slow/unsafe well before this document is otherwise large` }];
+    }
     return [{ check: 'doc-unreadable', line: 1, column: 1, message: `document could not be parsed (${e && e.constructor ? e.constructor.name : 'error'}: ${e && e.message ? e.message : 'unknown'}) — a structural pathology the depth guard did not catch; not scannable` }];
   }
   const findings = [];
@@ -439,12 +331,11 @@ export function checkDocument(src, opts = {}) {
     try {
       const text = readFile(absPath);
       // same caps as the primary doc — a linked target over the size limit OR nested
-      // past MAX_CONTAINER_DEPTH is left unchecked (null) rather than pulled into the
-      // parser's worst case. 16e (Copilot thread 4227330989): the depth guard the
+      // past MAX_CONTAINER_DEPTH is left unchecked: the parser refuses it (MD_TOO_NESTED), so the catch below sets null. 16e (Copilot thread 4227330989): the depth guard the
       // primary doc gets above (CWK-032) was missing on this cross-file path, where a
       // 32 KB target of `> ` markers took 5.6 s to parse and a 64 KB one 26.8 s
       // (quadratic), so a one-line link to a hostile file in the repo hung the scan.
-      set = (typeof text === 'string' && (text.length > MAX_DOC_BYTES || maxContainerDepth(text) > MAX_CONTAINER_DEPTH))
+      set = (typeof text === 'string' && text.length > MAX_DOC_BYTES)
         ? null : collectAnchors(parseMarkdown(text));
     } catch { set = null; }
     targetCache.set(absPath, set);

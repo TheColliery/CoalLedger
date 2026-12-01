@@ -368,8 +368,10 @@ test('deep blockquote nesting (past the measured stack-overflow floor) does not 
   // (measured separately: deep nesting still goes super-linear in CPU time).
   // Real DoS PREVENTION — refusing to even attempt the work — is
   // md-checks.mjs's job; see md-checks.test.mjs's doc-too-nested tests.
-  const t = md('>'.repeat(6000) + ' hi\n');
-  assert.ok(first(t, 'blockquote'));
+  // T-117 (32a), a named change: the premise above ("the parser builds 6000 levels, and the walk must not overflow") is gone.
+  // The parser now refuses past MAX_CONTAINER_DEPTH (200) with a typed MD_TOO_NESTED before it builds anything, so the walk
+  // never sees a deep tree. The property this test guards is unchanged: no RangeError escapes, and the refusal is typed.
+  assert.throws(() => md('>'.repeat(6000) + ' hi\n'), (e) => e.code === 'MD_TOO_NESTED' && e.depth === 201);
 });
 
 test('unbalanced emphasis and brackets stay literal without hanging', () => {
