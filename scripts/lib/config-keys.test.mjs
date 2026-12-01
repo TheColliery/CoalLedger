@@ -603,3 +603,17 @@ test("read-path: this room's own READ_PATH_EXCEPTIONS declares exactly the updat
 // matching every other test above and this room's own red-run law (a red
 // CI run is fixed next-turn, never shipped as an expected, permanent
 // state).
+
+// 32a U5 (R-036; node/runtime.md section 9: the default code-unit sort, never localeCompare). Two unresolved candidates that pass the key shape: `abCd`
+// and `abbX`. The default code-unit order puts `abCd` first ('C' is 0x43, 'b' is 0x62). A locale compare folds case and puts `abbX` first. RED on the
+// localeCompare line. (The order's example pair `Zeta`/`alpha` never reaches this loop: it fails KEY_SHAPE, so it is not a candidate here.)
+test('config-keys U5: unresolved candidates are ordered by code unit, not by locale (abCd before abbX)', () => {
+  const out = checkConfigKeys({
+    schemaKeys: BASE,
+    mdFiles: ['a.md'],
+    read: mem({ 'a.md': 'Set `abbX` and `abCd` to true.\n' }),
+    ...NONE,
+  });
+  const named = out.map((f) => f.msg.match(/config key (\S+) is named/)[1]);
+  assert.deepEqual(named, ['abCd', 'abbX']);
+});
