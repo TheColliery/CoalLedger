@@ -25,6 +25,20 @@ import { clampedRead, CONFIG_SCHEMA } from './config-schema.mjs'; // CWK-057: th
 // anchored the walk on the real home and failed three unrelated tests. Every
 // test here passes this `home` to the walk, so this makes them hermetic instead
 // of dependent on what happens to sit above the temp dir.
+// 33a (CI red on Windows after U6, run 46650614632): findProjectRoot and projectConfigPath return a folder in its PHYSICAL spelling (physicalDir uses
+// realpathSync.native), while a test builds its expected path from the LEXICAL temp folder (RUNNER~1 on CI, the long name here). Both sides go through one
+// identity: the nearest existing ancestor realpathed natively, the rest re-appended. The compare still fails for a different folder; only the spelling is ignored.
+function sameFolder(p) {
+  let cur = p;
+  const rest = [];
+  while (!fs.existsSync(cur)) {
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    rest.unshift(path.basename(cur));
+    cur = parent;
+  }
+  return path.join(fs.realpathSync.native(cur), ...rest);
+}
 function sandbox() {
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cl-home-')));
   const proj = path.join(home, 'proj');
@@ -60,11 +74,11 @@ test('the project walk finds the root from a nested cwd and STOPS at home', () =
     fs.writeFileSync(path.join(proj, '.coalledger.json'), '{ "updateCheckDays": 7 }');
     const nested = path.join(proj, 'a', 'b');
     fs.mkdirSync(nested, { recursive: true });
-    assert.strictEqual(findProjectRoot(nested, home), proj);
+    assert.strictEqual(sameFolder(findProjectRoot(nested, home)), sameFolder(proj));
     // a dir under home with NO marker anywhere below home: never escapes above home
     const bare = path.join(home, 'work', 'deep');
     fs.mkdirSync(bare, { recursive: true });
-    assert.strictEqual(findProjectRoot(bare, home), bare, 'no marker -> falls back to startDir, never above home');
+    assert.strictEqual(sameFolder(findProjectRoot(bare, home)), sameFolder(bare), 'no marker -> falls back to startDir, never above home');
   } finally {
     clean(home, proj);
   }
@@ -76,7 +90,7 @@ test('a .git marker also roots the project', () => {
     fs.mkdirSync(path.join(proj, '.git'), { recursive: true });
     const nested = path.join(proj, 'src');
     fs.mkdirSync(nested);
-    assert.strictEqual(findProjectRoot(nested, home), proj);
+    assert.strictEqual(sameFolder(findProjectRoot(nested, home)), sameFolder(proj));
   } finally { clean(home, proj); }
 });
 
@@ -90,13 +104,13 @@ test('a .git marker also roots the project', () => {
 test('projectConfigCandidates: ordered list, agent dirs first (fixed order), then the NESTED legacy, then the root legacy last (UMB-133)', () => {
   const { home, proj } = sandbox();
   try {
-    assert.deepStrictEqual(projectConfigCandidates(proj, home), [
+    assert.deepStrictEqual(projectConfigCandidates(proj, home).map(sameFolder), [
       path.join(proj, '.claude', 'coal', 'coalledger.json'),
       path.join(proj, '.agents', 'coal', 'coalledger.json'),
       path.join(proj, '.gemini', 'coal', 'coalledger.json'),
       path.join(proj, '.claude', '.coalledger.json'),
       path.join(proj, '.coalledger.json'),
-    ]);
+    ].map(sameFolder));
   } finally { clean(home, proj); }
 });
 
@@ -108,7 +122,7 @@ test('projectConfigPath: own-dir (.claude) wins when multiple candidates exist',
       fs.mkdirSync(path.dirname(full), { recursive: true });
       fs.writeFileSync(full, '{}');
     }
-    assert.strictEqual(projectConfigPath(proj, home), path.join(proj, '.claude', 'coal', 'coalledger.json'));
+    assert.strictEqual(sameFolder(projectConfigPath(proj, home)), sameFolder(path.join(proj, '.claude', 'coal', 'coalledger.json')));
   } finally { clean(home, proj); }
 });
 
@@ -119,7 +133,7 @@ test('projectConfigPath: another agent dir (.agents) resolves when own-dir is ab
     fs.mkdirSync(path.dirname(full), { recursive: true });
     fs.writeFileSync(full, '{}');
     fs.writeFileSync(path.join(proj, '.coalledger.json'), '{}'); // legacy also present but must lose
-    assert.strictEqual(projectConfigPath(proj, home), full);
+    assert.strictEqual(sameFolder(projectConfigPath(proj, home)), sameFolder(full));
   } finally { clean(home, proj); }
 });
 
@@ -127,14 +141,14 @@ test('projectConfigPath: LEGACY root dotfile is the fallback when nothing under 
   const { home, proj } = sandbox();
   try {
     fs.writeFileSync(path.join(proj, '.coalledger.json'), '{}');
-    assert.strictEqual(projectConfigPath(proj, home), path.join(proj, '.coalledger.json'));
+    assert.strictEqual(sameFolder(projectConfigPath(proj, home)), sameFolder(path.join(proj, '.coalledger.json')));
   } finally { clean(home, proj); }
 });
 
 test('projectConfigPath: nothing exists anywhere -> own-dir is both the read and write target', () => {
   const { home, proj } = sandbox();
   try {
-    assert.strictEqual(projectConfigPath(proj, home), path.join(proj, '.claude', 'coal', 'coalledger.json'));
+    assert.strictEqual(sameFolder(projectConfigPath(proj, home)), sameFolder(path.join(proj, '.claude', 'coal', 'coalledger.json')));
   } finally { clean(home, proj); }
 });
 
@@ -146,7 +160,7 @@ test('findProjectRoot scatter-fix: a project anchored ONLY by a new-shape marker
     fs.writeFileSync(cfgPath, '{}');
     const nested = path.join(proj, 'src', 'deep');
     fs.mkdirSync(nested, { recursive: true });
-    assert.strictEqual(findProjectRoot(nested, home), proj, 'without this, the walk would fall through to the raw startDir');
+    assert.strictEqual(sameFolder(findProjectRoot(nested, home)), sameFolder(proj), 'without this, the walk would fall through to the raw startDir');
   } finally { clean(home, proj); }
 });
 
@@ -164,7 +178,7 @@ test('findProjectRoot widening is additive-only: never stops HIGHER than a neare
     fs.writeFileSync(outerCfg, '{}');
     const deeper = path.join(nested, 'a', 'b');
     fs.mkdirSync(deeper, { recursive: true });
-    assert.strictEqual(findProjectRoot(deeper, home), nested);
+    assert.strictEqual(sameFolder(findProjectRoot(deeper, home)), sameFolder(nested));
   } finally { clean(home, proj); }
 });
 
@@ -602,7 +616,7 @@ test('UMB-133 (1) a config at the NESTED legacy <root>/.claude/.coalledger.json 
   try {
     const nested = path.join(proj, '.claude', '.coalledger.json');
     put(nested);
-    assert.strictEqual(projectConfigPath(proj, home), nested);
+    assert.strictEqual(sameFolder(projectConfigPath(proj, home)), sameFolder(nested));
   } finally { clean(home, proj); }
 });
 
@@ -621,7 +635,7 @@ test('UMB-133 (3) order: the CANONICAL path wins over BOTH legacies', () => {
     put(canon);
     put(path.join(proj, '.claude', '.coalledger.json'));
     put(path.join(proj, '.coalledger.json'));
-    assert.strictEqual(projectConfigPath(proj, home), canon);
+    assert.strictEqual(sameFolder(projectConfigPath(proj, home)), sameFolder(canon));
   } finally { clean(home, proj); }
 });
 
@@ -631,7 +645,7 @@ test('UMB-133 (3) order: the NESTED legacy wins over the ROOT legacy', () => {
     const nested = path.join(proj, '.claude', '.coalledger.json');
     put(nested);
     put(path.join(proj, '.coalledger.json'));
-    assert.strictEqual(projectConfigPath(proj, home), nested);
+    assert.strictEqual(sameFolder(projectConfigPath(proj, home)), sameFolder(nested));
   } finally { clean(home, proj); }
 });
 
@@ -640,7 +654,7 @@ test('UMB-133 (2, guard) the ROOT legacy <root>/.coalledger.json is still FOUND 
   try {
     const rootLegacy = path.join(proj, '.coalledger.json');
     put(rootLegacy);
-    assert.strictEqual(projectConfigPath(proj, home), rootLegacy);
+    assert.strictEqual(sameFolder(projectConfigPath(proj, home)), sameFolder(rootLegacy));
   } finally { clean(home, proj); }
 });
 
@@ -736,7 +750,7 @@ test('UMB-133 (7) a project anchored ONLY by the nested legacy resolves its own 
     put(path.join(proj, '.claude', '.coalledger.json'));
     const deep = path.join(proj, 'src', 'deep');
     fs.mkdirSync(deep, { recursive: true });
-    assert.strictEqual(findProjectRoot(deep, home), proj);
+    assert.strictEqual(sameFolder(findProjectRoot(deep, home)), sameFolder(proj));
   } finally { clean(home, proj); }
 });
 
@@ -752,7 +766,7 @@ test('UMB-133 (8) the GLOBAL config is not a project-root marker: a bare dir und
     put(globalConfigPath(home));
     const bare = path.join(home, 'work', 'deep');
     fs.mkdirSync(bare, { recursive: true });
-    assert.strictEqual(findProjectRoot(bare, home), bare);
+    assert.strictEqual(sameFolder(findProjectRoot(bare, home)), sameFolder(bare));
   } finally { clean(home, proj); }
 });
 
@@ -816,7 +830,7 @@ test('UMB-133 F3: a DIRECTORY at the nested-legacy candidate does not win the wa
     putDir(path.join(proj, '.claude', '.coalledger.json'));
     const rootLegacy = path.join(proj, '.coalledger.json');
     put(rootLegacy);
-    assert.strictEqual(projectConfigPath(proj, home), rootLegacy);
+    assert.strictEqual(sameFolder(projectConfigPath(proj, home)), sameFolder(rootLegacy));
   } finally { clean(home, proj); }
 });
 
@@ -845,7 +859,7 @@ test('UMB-133 F3: a DIRECTORY at a canonical candidate does not win the walk eit
     putDir(path.join(proj, '.claude', 'coal', 'coalledger.json'));
     const agents = path.join(proj, '.agents', 'coal', 'coalledger.json');
     put(agents);
-    assert.strictEqual(projectConfigPath(proj, home), agents);
+    assert.strictEqual(sameFolder(projectConfigPath(proj, home)), sameFolder(agents));
   } finally { clean(home, proj); }
 });
 
@@ -864,7 +878,7 @@ test('UMB-133 F3: a DIRECTORY at a config marker does not ROOT the project (both
     putDir(path.join(proj, '.claude', '.coalledger.json'));
     const deep = path.join(proj, 'src', 'deep');
     fs.mkdirSync(deep, { recursive: true });
-    assert.strictEqual(findProjectRoot(deep, home), deep, 'no real config anywhere -> falls back to startDir');
+    assert.strictEqual(sameFolder(findProjectRoot(deep, home)), sameFolder(deep), 'no real config anywhere -> falls back to startDir');
   } finally { clean(home, proj); }
 });
 
@@ -874,7 +888,7 @@ test('UMB-133 F3: `.git` stays an existence check — it IS a directory and must
     fs.mkdirSync(path.join(proj, '.git'));
     const deep = path.join(proj, 'src', 'deep');
     fs.mkdirSync(deep, { recursive: true });
-    assert.strictEqual(findProjectRoot(deep, home), proj);
+    assert.strictEqual(sameFolder(findProjectRoot(deep, home)), sameFolder(proj));
   } finally { clean(home, proj); }
 });
 
@@ -1174,13 +1188,35 @@ test('findProjectRoot U6: a start folder spelled with an 8.3 name stops at home 
     const proj = path.join(home, 'proj');
     fs.mkdirSync(proj, { recursive: true });
     fs.writeFileSync(path.join(base, '.coalledger.json'), '{}'); // a marker ABOVE home: a walk that passes home returns it
-    assert.strictEqual(findProjectRoot(proj, home), proj, 'control: the long spelling stops at home and falls back to startDir');
+    assert.strictEqual(sameFolder(findProjectRoot(proj, home)), sameFolder(proj), 'control: the long spelling stops at home and falls back to startDir');
     const shortBase = shortPathOf(base);
     if (!shortBase || !fs.existsSync(path.join(shortBase, 'home', 'proj'))) {
       t.skip('this volume makes no 8.3 short name for the sandbox folder (probed with ShortPath)');
       return;
     }
     const startDir = path.join(shortBase, 'home', 'proj');
-    assert.strictEqual(findProjectRoot(startDir, home), startDir, 'the walk stops AT home and falls back to startDir; the marker above home is never returned');
+    assert.strictEqual(sameFolder(findProjectRoot(startDir, home)), sameFolder(startDir), 'the walk stops AT home and falls back to startDir; the marker above home is never returned');
+  } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+// 33a (CI red on Windows after U6): the walk returns a root in its PHYSICAL spelling (physicalDir uses realpathSync.native). A test that names the same folder
+// by its 8.3 short spelling must reconcile the two by folder identity, never by string. Red on the old string compare: the walk returns the long spelling
+// and the short spelling is not equal to it. Probed live with ShortPath; skipped visibly on a volume that makes no 8.3 name for the sandbox folder.
+test('33a: a root the walk returns in its physical spelling is the same folder as its 8.3 short spelling (identity compare; skipped visibly where no 8.3 name)', (t) => {
+  const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'clg-33a-long-name-')));
+  try {
+    const home = path.join(base, 'home');
+    const proj = path.join(home, 'proj');
+    const src = path.join(proj, 'src');
+    fs.mkdirSync(src, { recursive: true });
+    fs.writeFileSync(path.join(proj, '.coalledger.json'), '{}');
+    const shortBase = shortPathOf(base);
+    if (!shortBase || !fs.existsSync(path.join(shortBase, 'home', 'proj', 'src'))) {
+      t.skip('this volume makes no 8.3 short name for the sandbox folder (probed with ShortPath)');
+      return;
+    }
+    const shortSrc = path.join(shortBase, 'home', 'proj', 'src');
+    const shortProj = path.join(shortBase, 'home', 'proj');
+    assert.strictEqual(sameFolder(findProjectRoot(shortSrc, home)), sameFolder(shortProj), 'the walk finds the marker at the same folder under either spelling');
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
 });
