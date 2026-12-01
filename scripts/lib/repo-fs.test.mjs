@@ -310,43 +310,87 @@ test('writeRepoFile: root = null skips the containment check but still refuses a
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('writeRepoFile: EPERM on rename falls back to an in-place write on a plain file, nlink===1 (fault-injected)', (t) => {
-  const dir = scratch('cl-write-eperm-');
+// 32a U3 named step: the test that stood here ("EPERM on rename falls back to an in-place write") asserted the defect this unit removes, so it is
+// gone. Its property is the U3 witnesses above: EPERM, EBUSY, EACCES and the chmod leg are refused, the old bytes are kept, no temp is left.
+
+// 32a U3 (class v, MEDIUM; 31a rulings row 1): a rename the OS refuses REFUSES. It never writes the live target in place. Red on the in-place fallback
+// (the old code wrote 'new-bytes' through the target); green once the fallback is gone and the temp is removed in finally.
+for (const code of ['EPERM', 'EBUSY', 'EACCES']) {
+  test(`writeRepoFile U3: ${code} on rename REFUSES with RepoWriteRefused, keeps the old bytes, leaves no temp (fault-injected)`, () => {
+    const dir = scratch('cl-u3-rename-');
+    try {
+      const target = path.join(dir, 'config.json');
+      fs.writeFileSync(target, 'old-bytes');
+      const real = fs.renameSync;
+      let fired = false;
+      fs.renameSync = () => { fired = true; throw Object.assign(new Error(`${code}: simulated`), { code }); };
+      try {
+        assert.throws(() => writeRepoFile(target, 'new-bytes', dir), (e) => e instanceof RepoWriteRefused && e.message.includes(code));
+      } finally { fs.renameSync = real; }
+      assert.ok(fired, 'the fault must fire for this leg to mean anything');
+      assert.equal(fs.readFileSync(target, 'utf8'), 'old-bytes', 'the target keeps its old bytes');
+      assert.deepEqual(fs.readdirSync(dir).filter((f) => f.includes('coalledger-tmp')), [], 'no temp file remains');
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+}
+
+// 32a U3 / T32 (MEDIUM, one defect with the rename fallback): a chmod failure is a refusal on the same path, never an in-place write. Both chmod
+// entry points are faulted, so the leg is red on the old chmod-after-write code and green on the descriptor chmod that precedes the write.
+test('writeRepoFile U3 (T32): a chmod failure REFUSES with RepoWriteRefused, keeps the old bytes, leaves no temp (fault-injected)', () => {
+  const dir = scratch('cl-u3-chmod-');
   try {
     const target = path.join(dir, 'config.json');
-    fs.writeFileSync(target, 'old');
-    const real = fs.renameSync;
-    let called = false;
-    fs.renameSync = (...a) => { called = true; const e = new Error('EPERM: simulated'); e.code = 'EPERM'; throw e; };
+    fs.writeFileSync(target, 'old-bytes');
+    const realChmod = fs.chmodSync;
+    const realFchmod = fs.fchmodSync;
+    const boom = () => { throw Object.assign(new Error('EPERM: simulated chmod'), { code: 'EPERM' }); };
+    fs.chmodSync = boom;
+    fs.fchmodSync = boom;
     try {
-      writeRepoFile(target, 'new-via-fallback', dir);
-    } finally { fs.renameSync = real; }
-    assert.ok(called, 'the fault must actually have fired for this test to mean anything');
-    assert.equal(fs.readFileSync(target, 'utf8'), 'new-via-fallback');
+      assert.throws(() => writeRepoFile(target, 'new-bytes', dir), (e) => e instanceof RepoWriteRefused);
+    } finally { fs.chmodSync = realChmod; fs.fchmodSync = realFchmod; }
+    assert.equal(fs.readFileSync(target, 'utf8'), 'old-bytes', 'a chmod failure must not write the live target');
+    assert.deepEqual(fs.readdirSync(dir).filter((f) => f.includes('coalledger-tmp')), [], 'no temp file remains');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-// 29hy part 2 (c), CoalMine 02dff20 / CoalLedger r12 F12: the EPERM fallback truncates the file BEFORE it writes through the fd. A
-// shorter replacement over a longer file must not keep the old tail (a JSON reader would call the file malformed). The fallback
-// test above writes a LONGER replacement, so it never exercised the truncate. MUTANT: delete the fs.ftruncateSync(wfd, 0) line in
-// writeRepoFile's fallback -- this test must go red. (The current code already truncates: this test is the missing witness, not a fix.)
-test('writeRepoFile EPERM fallback truncates first: a shorter replacement leaves no stale tail (fault-injected)', () => {
-  const dir = scratch('cl-write-eperm-tail-');
+// 32a U3 / T31 (LOW, the same unit): the temp carries the target's mode when its bytes are written, so new contents never sit at the default mode.
+// Red on chmod-after-write (the temp was at the umask default when written). POSIX only: on Windows the mode bits are not the access model.
+test('writeRepoFile U3 (T31): the temp carries the target mode before its bytes are written (POSIX; visibly skipped on Windows, where mode bits are not the access model)', (t) => {
+  if (process.platform === 'win32') { t.skip('mode bits are not the access model on Windows'); return; }
+  const dir = scratch('cl-u3-mode-');
+  try {
+    const target = path.join(dir, 'config.json');
+    fs.writeFileSync(target, 'old');
+    fs.chmodSync(target, 0o600);
+    const realWriteSync = fs.writeSync;
+    let modeAtWrite = null;
+    fs.writeSync = (...a) => {
+      const tempName = fs.readdirSync(dir).find((f) => f.includes('coalledger-tmp'));
+      modeAtWrite = fs.statSync(path.join(dir, tempName)).mode & 0o777;
+      return realWriteSync(...a);
+    };
+    try { writeRepoFile(target, 'new', dir); } finally { fs.writeSync = realWriteSync; }
+    assert.equal(modeAtWrite, 0o600, 'the temp must already carry 0600 when its bytes are written');
+    assert.equal(fs.statSync(target).mode & 0o777, 0o600, 'the target keeps 0600 after the rename');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// 32a U3 named step: the truncate test that stood here (29hy part 2 (c), "the EPERM fallback truncates first") was a witness for the in-place fallback's
+// ftruncate, which U3 removed. Its property is kept on the success path, with no fault: a shorter replacement over a longer file leaves exact bytes.
+test('writeRepoFile: a shorter replacement over a longer file leaves exact bytes, no stale tail (the rename replaces the whole file)', () => {
+  const dir = scratch('cl-write-tail-');
   try {
     const target = path.join(dir, 'config.json');
     fs.writeFileSync(target, '{"longer":"original content that is well past the replacement"}');
-    const real = fs.renameSync;
-    let called = false;
-    fs.renameSync = (...a) => { called = true; const e = new Error('EPERM: simulated'); e.code = 'EPERM'; throw e; };
-    try {
-      writeRepoFile(target, '{}', dir);
-    } finally { fs.renameSync = real; }
-    assert.ok(called, 'the fault must actually have fired for this test to mean anything');
+    writeRepoFile(target, '{}', dir);
     assert.equal(fs.readFileSync(target, 'utf8'), '{}', 'exact bytes: nothing of the longer original survives');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('writeRepoFile: EPERM on rename does NOT fall back on a hard-linked target -- it throws, the other name keeps its bytes (fault-injected)', () => {
+// 32a U3 named step: retitled. The body holds on the refusal path (a refused rename over a hard-linked target throws, and the other name keeps its bytes);
+// the word "fallback" named the removed branch, so it is dropped from the title.
+test('writeRepoFile: EPERM on rename over a hard-linked target throws, and the other name keeps its bytes (fault-injected)', () => {
   const dir = scratch('cl-write-eperm-hardlink-');
   try {
     const original = path.join(dir, 'original.json');
@@ -360,7 +404,7 @@ test('writeRepoFile: EPERM on rename does NOT fall back on a hard-linked target 
     try {
       assert.throws(() => writeRepoFile(target, 'HOSTILE', dir), RepoWriteRefused);
     } finally { fs.renameSync = real; }
-    assert.equal(fs.readFileSync(original, 'utf8'), 'ORIGINAL', 'the hard-linked original must be untouched by the refused fallback');
+    assert.equal(fs.readFileSync(original, 'utf8'), 'ORIGINAL', 'the hard-linked original must be untouched by the refused rename');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -437,7 +481,9 @@ test('writeRepoFile: a failed write (fault-injected) leaves NO temp file behind'
 // right before the fallback's own open must never be followed. LOW-1: an O_WRONLY open of
 // a FIFO planted in the same window must fail fast (ENXIO), never block on a reader that
 // will never come.
-test('writeRepoFile EPERM fallback: a link planted BEFORE the fallback opens (inside the refused rename) is never followed (capability-gated: O_NOFOLLOW + file-symlink privilege)', (t) => {
+// 32a U3 named step: retitled. The in-place fallback this leg was written against is gone; what it proves holds on the refusal path: a link planted in the
+// window of a refused rename is never followed, and the victim keeps its bytes.
+test('writeRepoFile: a link planted in the window of a refused rename is never followed (capability-gated: O_NOFOLLOW + file-symlink privilege)', (t) => {
   if (!fs.constants.O_NOFOLLOW) { t.skip('no O_NOFOLLOW on this platform (the named Windows residual)'); return; }
   if (!SYMLINK_OK) { t.skip('this seat cannot create a file symlink without elevation on this box'); return; }
   const root = scratch('cl-wpre-');
@@ -475,7 +521,8 @@ test('writeRepoFile EPERM fallback: a link planted BEFORE the fallback opens (in
 // (security.md's problem-report MUST) -- configure.mjs already branches on
 // `instanceof RepoWriteRefused` for exactly this reason. Fixed in its own named step
 // (testing.md's own rule): the test now checks for OUR module's actual contract.
-test('writeRepoFile EPERM fallback: a FIFO planted before the fallback opens fails fast via RepoWriteRefused, never hangs, never writes (capability-gated: O_NONBLOCK + mkfifo, run in a child with a timeout)', (t) => {
+// 32a U3 named step: retitled. The FIFO sits in the window of a refused rename; the refusal (no hang, no write, RepoWriteRefused) holds with no fallback.
+test('writeRepoFile: a FIFO planted in the window of a refused rename is refused via RepoWriteRefused, never hangs, never writes (capability-gated: O_NONBLOCK + mkfifo, run in a child with a timeout)', (t) => {
   if (!fs.constants.O_NONBLOCK) { t.skip('no O_NONBLOCK on this platform'); return; }
   const root = scratch('cl-wfifo-');
   try {
@@ -590,9 +637,8 @@ test('MUTATION M6: writeRepoFile REFUSES when a directory sits at the target pat
 // M6, direct form -- measured, named honestly: the test above ALONE does not discriminate
 // M6 on this box. Removing the existingKind==='other' refusal still ends in a thrown
 // RepoWriteRefused here, because fs.renameSync(tempFile, aDirectory) happens to fail with
-// EPERM on this Windows volume, which the fallback's OWN catch filter treats as "maybe
-// recoverable" -- it then opens the directory (fails) and throws RepoWriteRefused for a
-// DIFFERENT reason. The mutant is MASKED here, not killed (testing.md's own vocabulary);
+// EPERM on this Windows volume, which the rename-failure refusal (32a U3) reports as a refused
+// replacement -- the same RepoWriteRefused, reached for a DIFFERENT reason. The mutant is MASKED here, not killed (testing.md's own vocabulary);
 // on POSIX, rename(2) over an existing directory fails EISDIR, which is outside that
 // filter and would surface as a raw, un-refused error instead -- killed there directly
 // (reasoned from POSIX rename(2) semantics, not run on this box: a DRY witness). This test

@@ -44,7 +44,7 @@ import { fileURLToPath } from 'url';
 import { CONFIG_SCHEMA, validateValue } from './lib/config-schema.mjs';
 import { parseJsonc } from './lib/jsonc.mjs';
 import { findProjectRoot, projectConfigPath, ownDirDefault, globalConfigPath } from './lib/config-load.mjs';
-import { readRepoFileBounded, readRepoFileOutcome, readOnlyRefusal, writeRepoFile, mkdirRepoParents, MAX_CONFIG_BYTES } from './lib/repo-fs.mjs';
+import { readRepoFileBounded, readRepoFileOutcome, readOnlyRefusal, writeRepoFile, mkdirRepoParents, RepoWriteRefused, MAX_CONFIG_BYTES } from './lib/repo-fs.mjs';
 import { spawnSync } from 'child_process';
 import { gitEnv } from './lib/git-env.mjs';
 import { trackedState } from './lib/git-answer.mjs';
@@ -399,7 +399,10 @@ function main() {
     console.log(`Successfully updated configuration in: ${writePath}`);
     console.log(JSON.stringify(cfg, null, 2));
   } catch (e) {
-    console.error(`Error: Failed to write to config file: ${e.message}`);
+    // 32a U3: a refusal from the contained writer is one FAIL line, the same shape as the pre-write refusals above, with the old file kept (the
+    // writer refuses and never writes in place). Any other failure keeps its Error line.
+    if (e instanceof RepoWriteRefused) console.error(`FAIL ${e.message}; nothing was written`);
+    else console.error(`Error: Failed to write to config file: ${e.message}`);
     process.exitCode = 1;
   }
 }

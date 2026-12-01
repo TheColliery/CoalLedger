@@ -404,10 +404,10 @@ export function readOnlyRefusal(target) {
 // either, since `wx` names a BRAND NEW path), then `renameSync` over the target — a
 // rename REPLACES the directory entry rather than writing through whatever it names,
 // so a symlink or hard link planted at `target` AFTER the check above is replaced, not
-// followed. The Windows fallback (EPERM/EBUSY/EACCES from the rename, e.g. the target
-// is a file another process holds open) re-lstats the target and writes in place ONLY
-// if it is still a regular file with nlink === 1 (a hard link or a symlink still
-// refuses — there is no "safe in place" write for either).
+// followed. A rename the OS refuses (EPERM/EBUSY/EACCES, e.g. the target is a file
+// another process holds open) REFUSES: the old file is kept and the temp is removed. There is
+// no in-place fallback (32a U3; node/runtime.md section 5). The mode of the temp is set on its
+// own descriptor before the bytes are written (T31), and a chmod failure refuses too (T32).
 export function writeRepoFile(target, content, root) {
   const ancestor = nearestExistingAncestor(target);
   if (root != null) {
@@ -441,72 +441,45 @@ export function writeRepoFile(target, content, root) {
   // RepoWriteRefused channel. A throw from the write itself (ENOSPC, a full disk) must not
   // leave the temp on disk either (Phoenix #1) — unlike the open failure, the temp DOES
   // exist here, so it is unlinked before the error propagates.
+  // 32a U3 (class v, MEDIUM; 31a rulings row 1; canon shape: .github overlay-coal-skill writeFileAtomic). A failed step REFUSES. There is no in-place
+  // fallback: a rename the OS refuses (a file another process holds open: EPERM, EBUSY, EACCES; or any other code) keeps the old file and the temp is
+  // removed in finally. The mode is set on the temp's own descriptor BEFORE its bytes are written (T31), so new contents never sit at the default mode,
+  // and a chmod failure takes this same refusal path (T32). node/runtime.md section 5: the failure branch never writes the live target.
   const temp = `${target}.coalledger-tmp-${process.pid}`;
   let fd;
   try {
     fd = fs.openSync(temp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL);
   } catch (e) {
-    if (e.code === 'EEXIST') {
-      throw new RepoWriteRefused(target, `a leftover temp file blocks the write — remove ${temp} and re-run`);
-    }
-    throw e;
+    if (e.code === 'EEXIST') throw new RepoWriteRefused(target, `a leftover temp file blocks the write — remove ${temp} and re-run`);
+    throw new RepoWriteRefused(target, `its temp file could not be made (${e.code})`, 'fix the folder that holds it and re-run');
   }
+  let renamed = false;
   try {
-    fs.writeSync(fd, content);
-  } catch (e) {
-    try { fs.closeSync(fd); } catch {}
-    try { fs.unlinkSync(temp); } catch {}
-    throw e;
-  }
-  fs.closeSync(fd);
-  try {
-    // 29mo (T-70): the replacement keeps the mode the user gave the file (a 0600 config stays 0600; a rename would reset it to the umask).
-    if (existingKind === 'file') fs.chmodSync(temp, existingMode & 0o777);
-    fs.renameSync(temp, target);
-  } catch (e) {
-    try { fs.unlinkSync(temp); } catch {}
-    if (e.code === 'EPERM' || e.code === 'EBUSY' || e.code === 'EACCES') {
-      // Windows: a rename over a file another process holds open (e.g. this process's
-      // own .githooks/pre-commit running the installer that rewrites it) fails here
-      // while the old in-place writeFileSync succeeded.
-      //
-      // R12 bounce 1 F1 (ported verbatim from CoalMine 3cd7c4c, "R8 INSPECT MEDIUM-1 +
-      // LOW-1" — the CoalMine commit this room's own header cited as the port source for
-      // this fallback, before that fix had landed there): the OLD shape here checked the
-      // PATH (lstatSync) and then wrote the PATH (writeFileSync(target, ...)) — anything
-      // planted between those two calls redirects the write, and a hard link swapped in
-      // is written THROUGH the shared inode because nlink was read from the stale lstat
-      // and never re-checked. The fix is check-the-FD, not the path: open the target
-      // directly without truncating, O_NOFOLLOW so a symlink planted in this window fails
-      // the OPEN on POSIX instead of being followed, O_NONBLOCK so a FIFO planted in the
-      // same window fails ENXIO at the open instead of blocking until a reader appears
-      // (the installer would otherwise hang). fstat the FD itself (never lstat the path
-      // again — the open already resolved past any link or hard link) and refuse unless
-      // it is a regular file with exactly one link; only THEN truncate and write through
-      // that SAME fd, so a link or hard link swapped in after this point can no longer
-      // redirect anything. RESIDUAL, named rather than claimed closed: Windows has no
-      // O_NOFOLLOW/O_NONBLOCK (both fall back to 0 there), so a symlink planted in this
-      // exact window on Windows would still be followed — it must still resolve to a
-      // single-link regular file, and creating a file symlink on Windows needs a
-      // privilege most callers of this module do not have.
-      const flags = fs.constants.O_WRONLY | (fs.constants.O_NONBLOCK || 0) | (fs.constants.O_NOFOLLOW || 0);
-      let wfd;
-      try { wfd = fs.openSync(target, flags); } catch { throw new RepoWriteRefused(target, 'the rename failed (file busy) and the fallback open also failed'); }
-      try {
-        const st = fs.fstatSync(wfd);
-        if (!st.isFile() || st.nlink > 1) {
-          throw new RepoWriteRefused(target, 'the rename failed (file busy) and the target is a symlink or hard-linked — no safe in-place fallback');
+    try {
+      if (existingKind === 'file') {
+        // 29mo (T-70): the replacement keeps the mode the user gave the file (a 0600 config stays 0600; a rename would reset it to the umask).
+        try { fs.fchmodSync(fd, existingMode & 0o777); } catch (e) {
+          throw new RepoWriteRefused(target, `its mode could not be set on the new copy (${e.code})`, 'fix the folder that holds it and re-run');
         }
-        const buf = Buffer.from(content, 'utf8');
-        fs.ftruncateSync(wfd, 0);
-        let off = 0;
-        while (off < buf.length) off += fs.writeSync(wfd, buf, off, buf.length - off, off);
-      } finally {
-        fs.closeSync(wfd);
       }
-      return;
+      fs.writeSync(fd, content);
+    } finally {
+      fs.closeSync(fd);
     }
-    throw e;
+    try { fs.renameSync(temp, target); renamed = true; } catch (e) {
+      // Windows: a rename over a file another process holds open (e.g. this process's own .githooks/pre-commit running the installer that rewrites it)
+      // fails here. The old file is kept; the caller sees the refusal, never a second write to the same name.
+      throw new RepoWriteRefused(target, `it could not be replaced (${e.code}); an older copy is kept`, 'make it writable if it is read-only, or close whatever holds it open, or make it a regular file');
+    }
+  } catch (e) {
+    if (e instanceof RepoWriteRefused) throw e;
+    throw new RepoWriteRefused(target, `it could not be written (${e.code || e.message})`, 'fix the folder that holds it and re-run');
+  } finally {
+    if (!renamed) {
+      try { fs.unlinkSync(temp); } catch {
+        // The temp could not be removed: the next run's EEXIST refusal names it, so the leftover is never silent.
+      }
+    }
   }
 }
 
@@ -613,7 +586,11 @@ function readRunListText(file) {
       got += n;
     }
     return got === st.size ? buf.toString('utf8') : null;
-  } finally { try { fs.closeSync(fd); } catch {} }
+  } finally {
+    try { fs.closeSync(fd); } catch {
+      // The bytes are already read into memory: a failed close on a read descriptor changes nothing the caller holds.
+    }
+  }
 }
 // Reads the run list through the bounded reader (kind gate, size ceiling, never truncated), validates its shape, and returns
 // { root, docs }. Every refusal is a human message naming the rule and the file; a raw parse error never reaches the caller.

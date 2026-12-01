@@ -25,7 +25,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { mkdirRepoParents, writeRepoFile } from './lib/repo-fs.mjs';
+import { mkdirRepoParents, writeRepoFile, RepoWriteRefused } from './lib/repo-fs.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(repo, 'plugin');
@@ -329,7 +329,14 @@ if (isMainModule(import.meta.url)) {
       console.log('plugin/ dist in sync with source.');
     }
   } else {
-    buildDist();
-    console.log('plugin/ dist built (plugin.json + commands + hooks + skills + scripts/lib) from source.');
+    // 32a U3: a refused write (the contained writer keeps the old file) is one FAIL line and exit 1, not a stack trace.
+    try {
+      buildDist();
+      console.log('plugin/ dist built (plugin.json + commands + hooks + skills + scripts/lib) from source.');
+    } catch (e) {
+      if (!(e instanceof RepoWriteRefused)) throw e;
+      console.error(`FAIL ${e.message}`);
+      process.exitCode = 1;
+    }
   }
 }
