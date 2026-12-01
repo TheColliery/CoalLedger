@@ -56,6 +56,7 @@ const TESTS = [
   'scripts/agy-validate.test.mjs',
   'scripts/verify.test.mjs',
   'scripts/verify-cold-start.test.mjs',
+  'scripts/git-timeout.test.mjs',
   'scripts/hooks-exec-form.test.mjs',
   'scripts/cli-guard.test.mjs',
   'scripts/secret-scan.test.mjs',

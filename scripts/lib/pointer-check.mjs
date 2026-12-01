@@ -1,3 +1,5 @@
+import { gitDidNotAnswer } from './git-answer.mjs';
+
 // CWK-075 — POINTER gate. Ship-text names something that cannot be reached.
 //
 // WHY THIS IS NOT CWK-060's GATE. That one resolves KEYS against config-schema.mjs.
@@ -347,6 +349,10 @@ export const PENDING_POINTERS = [
 // OWN suite byte-identically green at 266/266 (recorded before this fix landed), the
 // same fail-open shape CoalMine's own INSPECT found in their inline call site.
 export function classifyCheckIgnoreResult(ci) {
+  // 31a U2: a spawn that timed out or was killed did not answer. It is named as such, never as a failed spawn.
+  if (gitDidNotAnswer(ci)) {
+    return { ok: false, message: `git check-ignore --stdin timed out or was killed (${ci.signal || (ci.error && ci.error.code) || 'no signal'}) before it answered -- cannot tell which cited roots are gitignored` };
+  }
   // STATUS FIRST (CW-018; the flock shape, CoalFace 888fa04). The exit status decides the branch, and an error is read only once
   // the status says git answered. 05a CI-red (run 37231230559): git exits 129 on an unknown option before it reads stdin, so
   // spawnSync returns a broken-pipe error beside the real status; the status names that failure. Row 9 (an error WITH status 0:

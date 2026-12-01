@@ -47,16 +47,19 @@ import { findProjectRoot, projectConfigPath, ownDirDefault, globalConfigPath } f
 import { readRepoFileBounded, readRepoFileOutcome, readOnlyRefusal, writeRepoFile, mkdirRepoParents, MAX_CONFIG_BYTES } from './lib/repo-fs.mjs';
 import { spawnSync } from 'child_process';
 import { gitEnv } from './lib/git-env.mjs';
+import { trackedState } from './lib/git-answer.mjs';
 
 // BB-533 (29mh, the form of CoalFace 3552d9f): whether git's index tracks the legacy file. GIT_* is stripped from the child
 // environment and the probe has a timeout. No git on the machine means not tracked, and the tracked line is then absent.
+// 31a U2 (class i): a probe that hit its timeout did not answer, so the result is 'unknown' and the caller says so.
+const TRACKED_PROBE_TIMEOUT_MS = 10000;
 function trackedByGit(file, root) {
   // gitEnv strips the whole GIT_* family and sets a ceiling: git may look at the project root, never above its parent.
   try {
-    const r = spawnSync('git', ['ls-files', '--error-unmatch', '--', path.basename(file)], { cwd: path.dirname(file), env: gitEnv(path.dirname(root)), encoding: 'utf8', timeout: 10000 });
-    return r.status === 0;
+    const r = spawnSync('git', ['ls-files', '--error-unmatch', '--', path.basename(file)], { cwd: path.dirname(file), env: gitEnv(path.dirname(root)), encoding: 'utf8', timeout: TRACKED_PROBE_TIMEOUT_MS });
+    return trackedState(r);
   } catch {
-    return false;
+    return 'unknown';
   }
 }
 
@@ -110,7 +113,9 @@ function moveLegacyAside(legacy, writePath, root, snapshot) {
     return;
   }
   console.log(`Migrated the project config to ${writePath}; the old file is kept as ${bak}${wasReadOnly ? ', read-only as it was' : ''} ${replaced ? '(replaced an earlier backup)' : '(no earlier backup)'}.`);
-  if (tracked) console.log(`${legacy} is tracked by git: commit its removal (git add -A -- ${legacy}). ${bak} is untracked and yours to keep or delete.`);
+  if (tracked === 'tracked') console.log(`${legacy} is tracked by git: commit its removal (git add -A -- ${legacy}). ${bak} is untracked and yours to keep or delete.`);
+  // 31a U2: git did not answer, so the tracked line cannot be printed either way. Say so; the migration itself is unaffected.
+  if (tracked === 'unknown') console.error(`Warning: git did not answer within ${TRACKED_PROBE_TIMEOUT_MS / 1000} s, so it is not known whether ${legacy} is tracked by git. If it is, commit its removal (git add -A -- ${legacy}).`);
 }
 
 // T-74 (29qx): a write target must be absent or a plain file. readOnlyRefusal (repo-fs.mjs) knows only the write bit, so it passed a folder or a

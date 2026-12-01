@@ -292,10 +292,15 @@ try {
   // computed specifier as a source it cannot read); computed here because both git-spawning checks below need it.
   const { gitEnv } = await import('./lib/git-env.mjs');
   const REPO_GIT_ENV = gitEnv(path.dirname(repo));
+  // 31a U2 (class i): both git spawns below carry a deadline; a spawn that hits it is a named FAIL, never a hang or a SKIP.
+  const { GIT_SPAWN_TIMEOUT_MS, gitDidNotAnswer } = await import(libUrl('git-answer.mjs'));
   const { checkPointers, pointerCandidates, looksPathShaped, DEFAULT_SURFACE_PLAN, PENDING_POINTERS, collectSurfaces, applyCheckIgnoreProbe } = await import(libUrl('pointer-check.mjs'));
   const { projectConfigCandidates, physicalDir } = await import(libUrl('config-load.mjs'));
-  const lsAll = spawnSync('git', ['ls-files'], { cwd: repo, encoding: 'utf8', env: REPO_GIT_ENV });
-  if (lsAll.error || lsAll.status !== 0) {
+  const lsAll = spawnSync('git', ['ls-files'], { cwd: repo, encoding: 'utf8', env: REPO_GIT_ENV, timeout: GIT_SPAWN_TIMEOUT_MS });
+  if (gitDidNotAnswer(lsAll)) {
+    // 31a U2: a deadline or a signal is not "git absent". The gate cannot answer and says so by name; it does not print the SKIP below.
+    fail(`git ls-files did not answer within ${GIT_SPAWN_TIMEOUT_MS} ms (timed out or killed by ${lsAll.signal || (lsAll.error && lsAll.error.code) || 'a signal'}), so the pointer gate did not run and no pointer is confirmed`);
+  } else if (lsAll.error || lsAll.status !== 0) {
     // SKIP, NOT FAIL — and this is a PORT DEFECT found by this room's own fixture
     // tests, not by reading. The exemplar FAILs here; its wiring assumes git is always
     // reachable. This room's verify.test.mjs copies part of the tree into a temp dir
@@ -570,7 +575,7 @@ try {
     // not own it.
     const ignoredRoots = applyCheckIgnoreProbe({
       toProbe, fail,
-      runCheckIgnore: (input) => spawnSync('git', ['check-ignore', '--stdin'], { cwd: repo, encoding: 'utf8', input, env: REPO_GIT_ENV }),
+      runCheckIgnore: (input) => spawnSync('git', ['check-ignore', '--stdin'], { cwd: repo, encoding: 'utf8', input, env: REPO_GIT_ENV, timeout: GIT_SPAWN_TIMEOUT_MS }),
     });
     // NAMED BOUND -- FOREIGN-NAME COLLISION (CWK-079, ported). `candidateRoots` is fed
     // from every CITED first segment, unlike the disk-derived shape it replaces, which
