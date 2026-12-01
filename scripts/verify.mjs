@@ -10,24 +10,12 @@ import os from 'node:os';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { CONFIG_SCHEMA, validateConfig } from './lib/config-schema.mjs';
-import { stripJsonc } from './lib/jsonc.mjs';
-import { DESC_CAP, frontmatterField } from './lib/desc-cap.mjs';
-import { checkPointers, pointerCandidates, looksPathShaped, DEFAULT_SURFACE_PLAN, PENDING_POINTERS, collectSurfaces, applyCheckIgnoreProbe } from './lib/pointer-check.mjs';
-import { checkConfigKeys, checkConfigReadPath } from './lib/config-keys.mjs';
-import { projectConfigCandidates, physicalDir } from './lib/config-load.mjs';
-import { gitEnv } from './lib/git-env.mjs';
-import { readRepoFileBounded, MAX_CONFIG_BYTES } from './lib/repo-fs.mjs';
-
+// 31a U1 (class ii): no ./lib import is static. A static import resolves while the module graph
+// LINKS, before any check's try exists, so one missing lib killed the gate with no FAIL line and
+// no summary (node/runtime.md §1). Each check loads the libs it uses inside its own try, so a
+// broken lib becomes that check's FAIL line. `libUrl` is the one form they all use.
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-
-// CWK-133/C-4 -- every git spawn this gate makes carries gitEnv(), never the ambient
-// process.env: this gate is wired into a git pre-commit/pre-push hook, so an inherited
-// GIT_DIR/GIT_WORK_TREE (the shape a LINKED WORKTREE's own hook exports) would otherwise
-// silently redirect these spawns onto whatever repo GIT_DIR points at instead of `repo`.
-// Imported by its own name from the room's own scripts/lib/git-env.mjs, the one form the canon git-spawn census trusts (09a: it reads a destructured dynamic import() with a
-// computed specifier as a source it cannot read); computed once here because both git-spawning checks below need it.
-const REPO_GIT_ENV = gitEnv(path.dirname(repo));
+const libUrl = (file) => pathToFileURL(path.join(repo, 'scripts', 'lib', file)).href;
 
 let fails = 0;
 const ok = (m) => console.log(`  ok   ${m}`);
@@ -100,6 +88,7 @@ try {
 console.log('skills (frontmatter contract, all 6+1):');
 for (const name of SKILLS) {
   try {
+    const { DESC_CAP, frontmatterField } = await import(libUrl('desc-cap.mjs'));
     // \r?-tolerant: the Windows CI runner checks out with autocrlf=true, so the
     // same committed LF file arrives CRLF there — the contract must not care.
     const sk = fs.readFileSync(path.join(repo, 'skills', name, 'SKILL.md'), 'utf8');
@@ -118,6 +107,7 @@ for (const name of SKILLS) {
 
 console.log('description length cap (commands):');
 try {
+  const { DESC_CAP, frontmatterField } = await import(libUrl('desc-cap.mjs'));
   const commandsDir = path.join(repo, 'commands');
   for (const f of fs.readdirSync(commandsDir).filter((n) => n.endsWith('.md'))) {
     try {
@@ -151,6 +141,7 @@ console.log('description length cap (plugin.json):');
 {
   const pluginJsonPath = path.join(repo, '.claude-plugin', 'plugin.json');
   try {
+    const { DESC_CAP } = await import(libUrl('desc-cap.mjs'));
     let raw = fs.readFileSync(pluginJsonPath, 'utf8');
     if (raw.charCodeAt(0) === 0xFEFF) raw = raw.slice(1); // BOM-strip, same idiom as the factory-config read below
     const pj = JSON.parse(raw);
@@ -185,6 +176,9 @@ try {
 
 console.log('config (factory vs schema):');
 try {
+  const { CONFIG_SCHEMA, validateConfig } = await import(libUrl('config-schema.mjs'));
+  const { stripJsonc } = await import(libUrl('jsonc.mjs'));
+  const { readRepoFileBounded, MAX_CONFIG_BYTES } = await import(libUrl('repo-fs.mjs'));
   let c = readRepoFileBounded(path.join(repo, 'platform-configs', '.coalledger.json'), repo, MAX_CONFIG_BYTES);
   if (c === null) throw new Error('platform-configs/.coalledger.json is unreadable or over the config size bound');
   if (c.charCodeAt(0) === 0xFEFF) c = c.slice(1);
@@ -220,6 +214,8 @@ try {
 // check below, so scanning them would double every finding.
 console.log('config keys:');
 try {
+  const { CONFIG_SCHEMA } = await import(libUrl('config-schema.mjs'));
+  const { checkConfigKeys } = await import(libUrl('config-keys.mjs'));
   const skillMd = SKILLS.map((s) => path.join('skills', s, 'SKILL.md'));
   skillMd.push('README.md');
   const hooksDir = path.join(repo, 'hooks');
@@ -262,6 +258,8 @@ try {
 // instruction).
 console.log('config read-path (one path per room):');
 try {
+  const { CONFIG_SCHEMA } = await import(libUrl('config-schema.mjs'));
+  const { checkConfigReadPath } = await import(libUrl('config-keys.mjs'));
   const mdFiles = SKILLS.map((s) => path.join('skills', s, 'SKILL.md'));
   mdFiles.push('README.md');
   const commandsDir = path.join(repo, 'commands');
@@ -286,6 +284,16 @@ try {
 // CoalMine's, ported unchanged; what differs per room is exactly these derivations.
 console.log('pointers (reachable from a clone):');
 try {
+  // CWK-133/C-4 -- every git spawn this gate makes carries gitEnv(), never the ambient
+  // process.env: this gate is wired into a git pre-commit/pre-push hook, so an inherited
+  // GIT_DIR/GIT_WORK_TREE (the shape a LINKED WORKTREE's own hook exports) would otherwise
+  // silently redirect these spawns onto whatever repo GIT_DIR points at instead of `repo`.
+  // Imported by its own name from the room's own scripts/lib/git-env.mjs, the one form the canon git-spawn census trusts (09a: it reads a destructured dynamic import() with a
+  // computed specifier as a source it cannot read); computed here because both git-spawning checks below need it.
+  const { gitEnv } = await import('./lib/git-env.mjs');
+  const REPO_GIT_ENV = gitEnv(path.dirname(repo));
+  const { checkPointers, pointerCandidates, looksPathShaped, DEFAULT_SURFACE_PLAN, PENDING_POINTERS, collectSurfaces, applyCheckIgnoreProbe } = await import(libUrl('pointer-check.mjs'));
+  const { projectConfigCandidates, physicalDir } = await import(libUrl('config-load.mjs'));
   const lsAll = spawnSync('git', ['ls-files'], { cwd: repo, encoding: 'utf8', env: REPO_GIT_ENV });
   if (lsAll.error || lsAll.status !== 0) {
     // SKIP, NOT FAIL — and this is a PORT DEFECT found by this room's own fixture
