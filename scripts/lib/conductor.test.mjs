@@ -527,6 +527,20 @@ test('AG: language lock rides the emit', () => {
 // own cwd, so the one shared assembly serves CC and AG by construction.
 // One discriminating assertion per test.
 // ---------------------------------------------------------------------------
+// 33a bounce 2: the notice prints a walked path in its canonical (realpath.native) spelling, while the sandbox spells its
+// folders with realpathSync, which keeps an 8.3 short name. So an expected path is built through the same identity the
+// code prints: the deepest existing ancestor realpathed natively, the rest re-appended. Both sides, one spelling.
+function sameFolder(p) {
+  let cur = p;
+  const rest = [];
+  while (!fs.existsSync(cur)) {
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    rest.unshift(path.basename(cur));
+    cur = parent;
+  }
+  return path.join(fs.realpathSync.native(cur), ...rest);
+}
 const CANON_REL = '.claude/coal/coalledger.json';
 const ignoredLine = (p) => `[CoalLedger] IGNORED: ${p} is not a config path; canonical = ${CANON_REL}`;
 const legacyLine = (p) => `[CoalLedger] LEGACY: ${p} is a deprecated config path (still read); move it to ${CANON_REL}`;
@@ -541,7 +555,7 @@ test('UMB-133 CC: a LEGACY-anchored project (auto mode) gets the ONE migration l
   try {
     const r = run(proj, home);
     assertGraceful(r);
-    assert.ok(r.stdout.split('\n').includes(legacyLine(path.join(proj, '.coalledger.json'))), r.stdout);
+    assert.ok(r.stdout.split('\n').includes(legacyLine(sameFolder(path.join(proj, '.coalledger.json')))), r.stdout);
   } finally { clean(home, proj); }
 });
 
@@ -552,7 +566,7 @@ test('UMB-133 CC: a config at a path nothing reads is NAMED with the exact IGNOR
     fs.writeFileSync(stray, '{ "coalledgerMode": "off" }');
     const r = run(proj, home);
     assertGraceful(r);
-    assert.ok(r.stdout.split('\n').includes(ignoredLine(stray)), r.stdout);
+    assert.ok(r.stdout.split('\n').includes(ignoredLine(sameFolder(stray))), r.stdout);
   } finally { clean(home, proj); }
 });
 
@@ -573,7 +587,7 @@ test('UMB-133 CC: MANUAL mode still says so — the notice is the only config li
     writeProjCfg(proj, { coalledgerMode: 'manual' }); // a ROOT legacy config
     const r = run(proj, home);
     assertGraceful(r);
-    assert.ok(r.stdout.split('\n').includes(legacyLine(path.join(proj, '.coalledger.json'))), r.stdout);
+    assert.ok(r.stdout.split('\n').includes(legacyLine(sameFolder(path.join(proj, '.coalledger.json')))), r.stdout);
   } finally { clean(home, proj); }
 });
 
@@ -607,7 +621,7 @@ test('UMB-133 AG: MANUAL mode with a LEGACY config emits the migration line insi
     writeProjCfg(proj, { coalledgerMode: 'manual' }); // a ROOT legacy config
     const r = agRun(proj, home, tmp, payload('s-legacy', proj));
     assertGraceful(r);
-    assert.ok(agInject(r.stdout.split('\n').filter(Boolean)[0]).split('\n').includes(legacyLine(path.join(proj, '.coalledger.json'))), r.stdout);
+    assert.ok(agInject(r.stdout.split('\n').filter(Boolean)[0]).split('\n').includes(legacyLine(sameFolder(path.join(proj, '.coalledger.json')))), r.stdout);
   } finally { clean(home, proj, tmp); }
 });
 
@@ -619,7 +633,7 @@ test('UMB-133 AG: a stray file is NAMED, computed from the PAYLOAD workspace —
     fs.writeFileSync(stray, '{}');
     const r = agRun(home, home, tmp, payload('s-stray', proj)); // spawn cwd = home, NOT the project
     assertGraceful(r);
-    assert.ok(agInject(r.stdout.split('\n').filter(Boolean)[0]).split('\n').includes(ignoredLine(stray)), r.stdout);
+    assert.ok(agInject(r.stdout.split('\n').filter(Boolean)[0]).split('\n').includes(ignoredLine(sameFolder(stray))), r.stdout);
   } finally { clean(home, proj, tmp); }
 });
 
