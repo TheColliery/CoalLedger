@@ -39,8 +39,21 @@ function sameFolder(p) {
   }
   return path.join(fs.realpathSync.native(cur), ...rest);
 }
+// 33a bounce 1 (reviewer F1/F2, the stronger option): the sandbox spells its home by the probed 8.3 name of a long-named folder where the volume gives
+// one, which is CI's condition (C:\Users\RUNNER~1\...). So every local run meets it, not only CI. Where the volume gives no 8.3 name the root is the long
+// spelling, and the leg "the sandbox home keeps its 8.3 spelling" says which one this run had.
+const SANDBOX_ROOT = (() => {
+  const long = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'clg-cfgload-root-')));
+  const short = shortPathOf(long);
+  const dir = short && fs.existsSync(short) ? short : long;
+  process.on('exit', () => {
+    // best-effort sweep of the one root this file made; a leftover is named by its prefix, never read by a test
+    try { fs.rmSync(long, { recursive: true, force: true }); } catch { /* exit path: nothing to report to */ }
+  });
+  return { long, dir, short: dir !== long };
+})();
 function sandbox() {
-  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cl-home-')));
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(SANDBOX_ROOT.dir, 'cl-home-')));
   const proj = path.join(home, 'proj');
   fs.mkdirSync(proj);
   return { home, proj };
@@ -706,7 +719,7 @@ test('UMB-133 (5) a hit on the NESTED legacy emits exactly ONE migration line', 
   try {
     const nested = path.join(proj, '.claude', '.coalledger.json');
     put(nested);
-    assert.deepStrictEqual(configNotices(proj, home), [legacyLine(nested)]);
+    assert.deepStrictEqual(configNotices(proj, home), [legacyLine(sameFolder(nested))]);
   } finally { clean(home, proj); }
 });
 
@@ -715,7 +728,7 @@ test('UMB-133 (5) a hit on the ROOT legacy emits exactly ONE migration line', ()
   try {
     const rootLegacy = path.join(proj, '.coalledger.json');
     put(rootLegacy);
-    assert.deepStrictEqual(configNotices(proj, home), [legacyLine(rootLegacy)]);
+    assert.deepStrictEqual(configNotices(proj, home), [legacyLine(sameFolder(rootLegacy))]);
   } finally { clean(home, proj); }
 });
 
@@ -725,7 +738,7 @@ test('UMB-133 (5) only the legacy that WON is named — a shadowed root legacy i
     const nested = path.join(proj, '.claude', '.coalledger.json');
     put(nested);
     put(path.join(proj, '.coalledger.json'));
-    assert.deepStrictEqual(configNotices(proj, home), [legacyLine(nested)]);
+    assert.deepStrictEqual(configNotices(proj, home), [legacyLine(sameFolder(nested))]);
   } finally { clean(home, proj); }
 });
 
@@ -785,7 +798,7 @@ test('UMB-133 (8) when root === home (a .git at home) the GLOBAL config is not o
   try {
     put(globalConfigPath(home));
     fs.mkdirSync(path.join(home, '.git'));
-    assert.strictEqual(projectConfigCandidates(home, home).includes(globalConfigPath(home)), false);
+    assert.strictEqual(projectConfigCandidates(home, home).map(sameFolder).includes(sameFolder(globalConfigPath(home))), false, 'the global config is never a project candidate, under either spelling of home');
   } finally { clean(home, proj); }
 });
 
@@ -847,8 +860,8 @@ test('UMB-133 F3: a DIRECTORY at the nested-legacy candidate earns NO "move it" 
     const rootLegacy = path.join(proj, '.coalledger.json');
     put(rootLegacy); // the real config, one candidate lower
     assert.deepStrictEqual(configNotices(proj, home), [
-      legacyLine(rootLegacy),
-      `[CoalLedger] UNREADABLE: ${nestedDir} exists but is not a readable config (a directory); it was skipped — canonical = .claude/coal/coalledger.json`,
+      legacyLine(sameFolder(rootLegacy)),
+      `[CoalLedger] UNREADABLE: ${sameFolder(nestedDir)} exists but is not a readable config (a directory); it was skipped — canonical = .claude/coal/coalledger.json`,
     ]);
   } finally { clean(home, proj); }
 });
@@ -962,7 +975,7 @@ test('UMB-174 (b): a MALFORMED-JSON winner is reported UNREADABLE, canonical = t
     const cfgPath = path.join(proj, '.claude', 'coal', 'coalledger.json');
     fs.writeFileSync(cfgPath, 'not valid json {{{');
     const notices = configNotices(proj, home);
-    assert.deepStrictEqual(notices, [`[CoalLedger] UNREADABLE: ${cfgPath} exists but is not a readable config (malformed JSON); it was skipped — canonical = .claude/coal/coalledger.json`]);
+    assert.deepStrictEqual(notices, [`[CoalLedger] UNREADABLE: ${sameFolder(cfgPath)} exists but is not a readable config (malformed JSON); it was skipped — canonical = .claude/coal/coalledger.json`]);
   } finally { clean(home, proj); }
 });
 
@@ -973,7 +986,7 @@ test('UMB-174 (b): a VALID-JSON-but-NOT-AN-OBJECT winner (an array) is reported 
     const cfgPath = path.join(proj, '.claude', 'coal', 'coalledger.json');
     fs.writeFileSync(cfgPath, '[1,2,3]');
     const notices = configNotices(proj, home);
-    assert.deepStrictEqual(notices, [`[CoalLedger] UNREADABLE: ${cfgPath} exists but is not a readable config (not a JSON object); it was skipped — canonical = .claude/coal/coalledger.json`]);
+    assert.deepStrictEqual(notices, [`[CoalLedger] UNREADABLE: ${sameFolder(cfgPath)} exists but is not a readable config (not a JSON object); it was skipped — canonical = .claude/coal/coalledger.json`]);
   } finally { clean(home, proj); }
 });
 
@@ -994,7 +1007,7 @@ test('UMB-174 (b): a config at EXACTLY MAX_CONFIG_BYTES is NOT reported; one byt
     const cfgPath = path.join(proj, '.claude', 'coal', 'coalledger.json');
     fs.writeFileSync(cfgPath, '/*' + 'x'.repeat(1024 * 1024) + '*/'); // over the bound
     const notices = configNotices(proj, home);
-    assert.deepStrictEqual(notices, [`[CoalLedger] UNREADABLE: ${cfgPath} exists but is not a readable config (unreadable); it was skipped — canonical = .claude/coal/coalledger.json`]);
+    assert.deepStrictEqual(notices, [`[CoalLedger] UNREADABLE: ${sameFolder(cfgPath)} exists but is not a readable config (unreadable); it was skipped — canonical = .claude/coal/coalledger.json`]);
   } finally { clean(home, proj); }
 });
 
@@ -1021,9 +1034,11 @@ test('UMB-174 (b): a DIRECTORY at the canonical path does not win the walk (UMB-
   try {
     const cfgPath = path.join(proj, '.claude', 'coal', 'coalledger.json');
     putDir(cfgPath);
+    // the walk falls back to startDir AS GIVEN here (no marker), so the printed path may carry a different spelling of the same folder: normalize it by identity
+    const samePathInNotice = (lines) => lines.map((l) => l.replace(/UNREADABLE: (.+?) exists/, (m, p) => `UNREADABLE: ${sameFolder(p)} exists`));
     assert.deepStrictEqual(
-      configNotices(proj, home),
-      [`[CoalLedger] UNREADABLE: ${cfgPath} exists but is not a readable config (a directory); it was skipped — canonical = .claude/coal/coalledger.json`],
+      samePathInNotice(configNotices(proj, home)),
+      [`[CoalLedger] UNREADABLE: ${sameFolder(cfgPath)} exists but is not a readable config (a directory); it was skipped — canonical = .claude/coal/coalledger.json`],
     );
     const fileWinners = projectConfigCandidates(proj, home).filter((c) => {
       try { return fs.statSync(c).isFile(); } catch { return false; }
@@ -1048,7 +1063,7 @@ test('UMB-174 (b): an EACCES/EPERM-denied winner (chmod 0) is reported "unreadab
     try { fs.readFileSync(cfgPath); } catch (e) { denied = !!(e && (e.code === 'EACCES' || e.code === 'EPERM')); }
     if (!denied) { t.skip('this volume/OS does not enforce a read denial for the owning process via chmod (e.g. NTFS)'); return; }
     const notices = configNotices(proj, home);
-    assert.deepStrictEqual(notices, [`[CoalLedger] UNREADABLE: ${cfgPath} exists but is not a readable config (unreadable); it was skipped — canonical = .claude/coal/coalledger.json`]);
+    assert.deepStrictEqual(notices, [`[CoalLedger] UNREADABLE: ${sameFolder(cfgPath)} exists but is not a readable config (unreadable); it was skipped — canonical = .claude/coal/coalledger.json`]);
   } finally { try { fs.chmodSync(path.join(proj, '.claude', 'coal', 'coalledger.json'), 0o600); } catch {} clean(home, proj); }
 });
 
@@ -1219,4 +1234,15 @@ test('33a: a root the walk returns in its physical spelling is the same folder a
     const shortProj = path.join(shortBase, 'home', 'proj');
     assert.strictEqual(sameFolder(findProjectRoot(shortSrc, home)), sameFolder(shortProj), 'the walk finds the marker at the same folder under either spelling');
   } finally { fs.rmSync(base, { recursive: true, force: true }); }
+});
+
+// 33a bounce 1: says whether this run met CI's condition. Where the volume gives the sandbox root an 8.3 name, the home keeps it (plain realpath does not
+// expand it, the native one does); where it gives none, the leg is skipped visibly, so the local run is never silently on the long spelling.
+test('33a bounce 1: the sandbox home keeps its 8.3 spelling where the volume gives one (skipped visibly where it gives none)', (t) => {
+  if (!SANDBOX_ROOT.short) { t.skip('no 8.3 name for the sandbox root on this volume (probed with ShortPath): this run does not meet the CI condition'); return; }
+  const { home, proj } = sandbox();
+  try {
+    assert.notStrictEqual(home, fs.realpathSync.native(home), 'the home keeps its 8.3 spelling: plain realpath keeps it, the native one expands it');
+    assert.ok(fs.existsSync(proj));
+  } finally { clean(home, proj); }
 });
