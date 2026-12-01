@@ -293,14 +293,18 @@ try {
   const { gitEnv } = await import('./lib/git-env.mjs');
   const REPO_GIT_ENV = gitEnv(path.dirname(repo));
   // 31a U2 (class i): both git spawns below carry a deadline; a spawn that hits it is a named FAIL, never a hang or a SKIP.
-  const { GIT_SPAWN_TIMEOUT_MS, gitDidNotAnswer } = await import(libUrl('git-answer.mjs'));
+  const { GIT_SPAWN_TIMEOUT_MS, lsFilesVerdict } = await import(libUrl('git-answer.mjs'));
   const { checkPointers, pointerCandidates, looksPathShaped, DEFAULT_SURFACE_PLAN, PENDING_POINTERS, collectSurfaces, applyCheckIgnoreProbe } = await import(libUrl('pointer-check.mjs'));
   const { projectConfigCandidates, physicalDir } = await import(libUrl('config-load.mjs'));
   const lsAll = spawnSync('git', ['ls-files'], { cwd: repo, encoding: 'utf8', env: REPO_GIT_ENV, timeout: GIT_SPAWN_TIMEOUT_MS });
-  if (gitDidNotAnswer(lsAll)) {
+  const lsVerdict = lsFilesVerdict(lsAll);
+  if (lsVerdict === 'timeout') {
     // 31a U2: a deadline or a signal is not "git absent". The gate cannot answer and says so by name; it does not print the SKIP below.
     fail(`git ls-files did not answer within ${GIT_SPAWN_TIMEOUT_MS} ms (timed out or killed by ${lsAll.signal || (lsAll.error && lsAll.error.code) || 'a signal'}), so the pointer gate did not run and no pointer is confirmed`);
-  } else if (lsAll.error || lsAll.status !== 0) {
+  } else if (lsVerdict === 'broken') {
+    // 31a bounce 1 (F2): an error other than ENOENT (an output overflow, for one) is not git absent either: a named FAIL, never the SKIP.
+    fail(`git ls-files failed with ${lsAll.error.code} and gave no answer, so the pointer gate did not run and no pointer is confirmed`);
+  } else if (lsVerdict === 'skip') {
     // SKIP, NOT FAIL — and this is a PORT DEFECT found by this room's own fixture
     // tests, not by reading. The exemplar FAILs here; its wiring assumes git is always
     // reachable. This room's verify.test.mjs copies part of the tree into a temp dir

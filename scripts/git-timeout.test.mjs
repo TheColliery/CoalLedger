@@ -9,7 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { gitDidNotAnswer, trackedState, GIT_SPAWN_TIMEOUT_MS } from './lib/git-answer.mjs';
+import { gitDidNotAnswer, trackedState, lsFilesVerdict, GIT_SPAWN_TIMEOUT_MS } from './lib/git-answer.mjs';
 import { classifyCheckIgnoreResult } from './lib/pointer-check.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -41,6 +41,23 @@ test('git exit 0 reads tracked, exit 1 reads untracked', () => {
   assert.equal(trackedState(NOT_TRACKED), 'untracked');
 });
 
+// 31a bounce 1 (F2): output overflow kills git with an ERROR AND a signal, and the process did start.
+// It is not an answer and not a skip: the pointer gate names it as broken.
+const ENOBUFS = { status: null, signal: 'SIGTERM', error: Object.assign(new Error('spawnSync git ENOBUFS'), { code: 'ENOBUFS' }), stdout: '', stderr: '' };
+const NOT_A_REPO = { status: 128, signal: null, error: undefined, stdout: '', stderr: 'fatal: not a git repository' };
+
+test('git ls-files killed for output overflow (ENOBUFS: an error AND a signal) is a broken answer, never the visible SKIP', () => {
+  assert.equal(lsFilesVerdict(ENOBUFS), 'broken');
+  assert.equal(gitDidNotAnswer(ENOBUFS), false, 'the ENOBUFS shape is not a timeout: the guard in gitDidNotAnswer keeps it out');
+});
+
+test('lsFilesVerdict: a deadline is timeout, git absent and a not-a-repo exit skip, exit 0 answers', () => {
+  assert.equal(lsFilesVerdict(TIMED_OUT), 'timeout');
+  assert.equal(lsFilesVerdict(ABSENT), 'skip');
+  assert.equal(lsFilesVerdict(NOT_A_REPO), 'skip');
+  assert.equal(lsFilesVerdict(ANSWERED), 'answered');
+});
+
 test('check-ignore that timed out names the timeout, not "failed to spawn"', () => {
   const v = classifyCheckIgnoreResult(TIMED_OUT);
   assert.equal(v.ok, false);
@@ -56,11 +73,12 @@ test('check-ignore with git absent keeps its "failed to spawn" message', () => {
 
 // A POSIX stand-in for git: `probe` answers, anything else sleeps past every deadline. `exec` makes
 // the sleep the direct child, so the kill reaches it and spawnSync does not wait on an orphan's pipe.
-function fakeGit(t) {
+const STALLS_ALL = '#!/bin/sh\nif [ "$1" = probe ]; then echo probe-ok; exit 0; fi\nexec sleep 600\n';
+function fakeGit(t, script = STALLS_ALL) {
   const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'git-timeout-bin-'));
   t.after(() => fs.rmSync(bin, { recursive: true, force: true }));
   const gitPath = path.join(bin, 'git');
-  fs.writeFileSync(gitPath, '#!/bin/sh\nif [ "$1" = probe ]; then echo probe-ok; exit 0; fi\nexec sleep 600\n', { mode: 0o755 });
+  fs.writeFileSync(gitPath, script, { mode: 0o755 });
   return bin;
 }
 
@@ -79,6 +97,19 @@ test('verify.mjs with a git that never answers ends in a named timeout FAIL on t
   assert.notEqual(r.status, 0, r.stdout);
   assert.match(r.stdout, new RegExp(`^ {2}FAIL git ls-files did not answer within ${GIT_SPAWN_TIMEOUT_MS} ms`, 'm'), r.stdout);
   assert.doesNotMatch(r.stdout, /pointer check SKIPPED/, 'the timeout must not read as the visible SKIP line');
+});
+
+// 31a bounce 1 (F1): the check-ignore deadline has its own witness. The fake git ANSWERS `ls-files`
+// (exit 0, empty list) and stalls only on `check-ignore`, so the gate reaches the check-ignore spawn.
+// `exec ... >/dev/null` keeps the stalled sleep off the pipe, so a run whose deadline was removed
+// is killed by the test clock instead of hanging on an orphan's open stdout. Exit must be exactly 1:
+// a killed verify (status null) must not pass as "non-zero".
+test('verify.mjs whose git answers ls-files and stalls on check-ignore ends in a named check-ignore timeout FAIL', (t) => {
+  if (!canRunFakeGit(t)) { t.skip('cannot run a fake git here (capability probe): the check-ignore leg needs an extensionless POSIX script named git'); return; }
+  const bin = fakeGit(t, '#!/bin/sh\nif [ "$1" = probe ]; then echo probe-ok; exit 0; fi\nif [ "$1" = ls-files ]; then exit 0; fi\nexec sleep 600 >/dev/null 2>&1\n');
+  const r = spawnSync(process.execPath, [VERIFY], { cwd: REPO, encoding: 'utf8', timeout: 240000, env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` } });
+  assert.equal(r.status, 1, `verify must exit 1 on the named FAIL, not be killed (status ${r.status}, signal ${r.signal}):\n${r.stdout}`);
+  assert.match(r.stdout, new RegExp(`^ {2}FAIL git check-ignore --stdin timed out or was killed`, 'm'), r.stdout);
 });
 
 test('configure.mjs with a git that never answers warns that tracking is unknown, and still migrates', (t) => {

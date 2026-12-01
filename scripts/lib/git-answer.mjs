@@ -9,10 +9,21 @@
 export const GIT_SPAWN_TIMEOUT_MS = 30000;
 
 // True when the spawn did not answer: its deadline fired (spawnSync sets error.code ETIMEDOUT
-// and the signal), or a signal ended a process that ran with no spawn error beside it. A spawn
-// error (ENOENT and the rest) never starts a process, so a signal beside one names nothing.
+// and the signal), or a signal ended a process that ran with no spawn error beside it. An ENOENT
+// spawn never starts a process (error.code ENOENT, no signal). An ENOBUFS kill DID start one: it
+// returns an error AND a signal, so the `!r.error` guard keeps it out of this predicate and
+// lsFilesVerdict reads it as broken (measured 2026-12-01).
 export function gitDidNotAnswer(r) {
   return r.error?.code === 'ETIMEDOUT' || (r.signal != null && r.status == null && !r.error);
+}
+
+// The `git ls-files` decision for the pointer gate: 'timeout' (no answer), 'broken' (an error other
+// than ENOENT, such as an output overflow: the gate names it), 'skip' (git absent, or a git that
+// said no with no error: not a repository), 'answered' (exit 0).
+export function lsFilesVerdict(r) {
+  if (gitDidNotAnswer(r)) return 'timeout';
+  if (r.error) return r.error.code === 'ENOENT' ? 'skip' : 'broken';
+  return r.status === 0 ? 'answered' : 'skip';
 }
 
 // Whether a file is tracked, from one `git ls-files --error-unmatch` spawn: 'tracked' (exit 0),
