@@ -12,7 +12,7 @@ export const ROOM_GIT_ENV_PINS = [
   },
   {
     rel: 'scripts/secret-gate.mjs',
-    blob: '8a10f8625de40e967a7131d0e4697b36684a69a2',
-    why: 'the canon secret gate, byte equal to the .github canon at 1a5a941: it keeps GIT_INDEX_FILE and GIT_CEILING_DIRECTORIES by design (commit mode reads the commit\'s own index, which a hook names through that variable), so its gitEnv() copies process.env minus the other GIT_ names; the census refuses its one execFileSync (line 78, gitIn) and the canon ships the same blob',
+    blob: '675818d00324205bb99234cdd365696b3190041c',
+    why: 'the canon secret gate, byte equal to the .github canon at 3973e88: it keeps GIT_INDEX_FILE and GIT_CEILING_DIRECTORIES by design (commit mode reads the commit\'s own index, which a hook names through that variable), so its gitEnv() copies process.env minus the other GIT_ names; the census refuses its one execFileSync (line 78, gitIn) and the canon ships the same blob',
   },
 ];

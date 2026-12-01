@@ -13,7 +13,9 @@ updates:
     commit-message:
       prefix: ci
     # Assign every bump PR to the maintainer -> a notification fires (assignment is
-    # a "participating" event, delivered at any watch level). Human still merges.
+    # a "participating" event, delivered at any watch level). A PR of patch and minor
+    # bumps merges itself once the required checks pass (dependabot-auto-merge.yml);
+    # one holding a major bump waits for a human.
     assignees:
       - HetCreep
     # ONE weekly PR for every action bump, whatever its size. Two PRs that touch the same
