@@ -41,7 +41,7 @@ Adjudicating WHICH of two contradicting claims is true = doc-grounding (fetch/re
 | class | step it powers | grant | on denial |
 |---|---|---|---|
 | read | inventory facts/terms across the doc set, incl. cross-language pairs | `Read`·`Grep`·`Glob` (·`Bash`·`Write` for the run list—the translation-pair engine runs via `node ./lib/translation-pairs.mjs`, Method 2b; `Read`/`Grep`/`Glob` cannot execute it) | refuse that file, report it unscanned—never a false clean bill |
-| write | Align to a chosen side (after the user picks) | `Write`·`Edit` (·`Bash`—checkpoint by copying the file aside into the private temp folder of the apply step) | report + courier the intended change to the dispatcher; never claim applied |
+| write | Align to a chosen side (after the user picks) | `Write`·`Edit` (·`Bash`—checkpoint by copying the file aside into the fresh checkpoint folder of the apply step) | report + courier the intended change to the dispatcher; never claim applied |
 
 A denial reaches the WORKER as a visible message and propagates NO further—not to the dispatcher, not as a catchable condition. Every row above states a branch or an explicit death; a step that dies says so in the output. Never report a denied step as done, skipped, or clean.
 
@@ -55,7 +55,7 @@ CONFIRMED table only; SUSPECTED (a tension that may be intended, e.g. an archive
 ## Fix mode (choice-gated)
 After any report in an interactive session you **MUST** present this menu via your question tool (skip only when findings are zero or no user is present). NEVER auto-fix a live doc.
 
-- **Align to a chosen side:** the user picks which doc is right per finding; the other is edited to match, with a checkpoint first (copy the file aside into a private folder the agent makes in the OS temp folder (mode 0700, named `coalledger-<uid>` as `--list-path` names its own; `coalledger` where the platform reports no user id), never inside the repository and never loose in the temp folder—never git stash or git commit, which take the user's unrelated changes too; restore from that copy on revert, and remove the copy with its folder once its decisions are applied or declined).
+- **Align to a chosen side:** the user picks which doc is right per finding; the other is edited to match, with a checkpoint first (copy the file aside into a checkpoint folder the agent makes fresh for this apply step in the OS temp folder (a run-unique name, `coalledger-checkpoint-` plus a random suffix, created exclusively with mode 0700; never the run-list folder and never named like it), at the file's path relative to the project root, never inside the repository and never loose in the temp folder—never git stash or git commit, which take the user's unrelated changes too; restore from that copy on revert, and remove that checkpoint folder, and only it, once its decisions are applied or declined).
 - **Let me pick:** list findings; the user selects.
 - **Report only:** exit unchanged.
 
