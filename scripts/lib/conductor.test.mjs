@@ -124,6 +124,57 @@ test("disabledCanaries ['doc-grounding'] drops only that offer", () => {
   } finally { clean(home, proj); }
 });
 
+// 32a U4 (class v LOW + R-035): the update-check stamp goes through a per-pid temp opened 'wx', then a rename over the stamp (node/runtime.md section 5).
+// A link planted at the stamp is REPLACED, never written through. RED on the in-place writeFileSync: it followed the link and changed the victim.
+// Capability-gated: skipped visibly where this account cannot make a file link.
+test('update stamp U4: a link planted at the stamp is replaced, never written through; the victim keeps its bytes (capability-gated)', (t) => {
+  const { home, proj } = sandbox();
+  try {
+    const victim = path.join(home, 'victim.txt');
+    fs.writeFileSync(victim, 'VICTIM-BYTES');
+    fs.mkdirSync(path.dirname(stampPath(home)), { recursive: true });
+    try { fs.symlinkSync(victim, stampPath(home), 'file'); }
+    catch (e) { t.skip(`this account cannot make a file symlink (${e.code}); the planted-link leg is capability-gated`); return; }
+    const r = run(proj, home);
+    assertGraceful(r);
+    assert.strictEqual(fs.readFileSync(victim, 'utf8'), 'VICTIM-BYTES', 'the victim behind the planted link must keep its bytes');
+    assert.ok(fs.existsSync(stampPath(home)), 'the stamp is written');
+    assert.strictEqual(fs.lstatSync(stampPath(home)).isSymbolicLink(), false, 'the link is replaced by a plain stamp file');
+  } finally { clean(home, proj); }
+});
+
+// 32a U4, the hard-link leg (node/runtime.md section 5 names a hard link as the same hazard). A hard link needs no elevation on NTFS, so this leg runs on
+// this box where the symlink leg above skips. RED on the in-place writeFileSync: the write goes through the shared inode and changes the victim.
+test('update stamp U4: a HARD link planted at the stamp never has its victim written through (no elevation needed)', () => {
+  const { home, proj } = sandbox();
+  try {
+    const victim = path.join(home, 'victim.txt');
+    fs.writeFileSync(victim, 'VICTIM-BYTES');
+    fs.mkdirSync(path.dirname(stampPath(home)), { recursive: true });
+    fs.linkSync(victim, stampPath(home));
+    const r = run(proj, home);
+    assertGraceful(r);
+    assert.strictEqual(fs.readFileSync(victim, 'utf8'), 'VICTIM-BYTES', 'the victim sharing the planted hard link must keep its bytes');
+    assert.strictEqual(fs.statSync(victim).nlink, 1, 'the stamp no longer shares the victim inode: the entry was replaced, not written through');
+  } finally { clean(home, proj); }
+});
+
+// 32a U4: an unwritable target (a non-empty folder where the stamp goes) is a silent, graceful exit: the folder is intact and no temp is left behind
+// (testing.md MUST for a hook that writes state: a target it cannot create or open). Green before and after: this guard already held, and is kept.
+test('update stamp U4: a folder at the stamp name is an unwritable target: exit 0, silent, folder intact, no temp left behind', () => {
+  const { home, proj } = sandbox();
+  try {
+    fs.mkdirSync(stampPath(home), { recursive: true });
+    fs.writeFileSync(path.join(stampPath(home), 'keep.txt'), 'KEEP');
+    const r = run(proj, home);
+    assertGraceful(r);
+    assert.strictEqual(fs.statSync(stampPath(home)).isDirectory(), true, 'the folder is untouched');
+    assert.strictEqual(fs.readFileSync(path.join(stampPath(home), 'keep.txt'), 'utf8'), 'KEEP', 'its contents are untouched');
+    const leftovers = fs.readdirSync(path.dirname(stampPath(home))).filter((f) => f.startsWith('update-check.tmp-'));
+    assert.deepStrictEqual(leftovers, [], 'no temp file is left behind');
+  } finally { clean(home, proj); }
+});
+
 test('update stamp throttles: second boot inside the window emits no update line', () => {
   const { home, proj } = sandbox();
   try {

@@ -83,7 +83,20 @@ function updateDue(cfg, clampedRead) {
     if (last && now - last < days * DAY_MS) return false;
     try {
       fs.mkdirSync(path.dirname(stamp), { recursive: true });
-      fs.writeFileSync(stamp, String(now));
+      // 32a U4 (class v LOW + R-035): a per-pid temp opened 'wx' (a brand-new name, never followed), then a rename over the stamp. The rename replaces the
+      // directory entry, so a link or hard link planted at the stamp is replaced and never written through (node/runtime.md section 5). A failed step
+      // removes only the temp this run created, and the old stamp stays.
+      const temp = `${stamp}.tmp-${process.pid}`;
+      let created = false;
+      try {
+        const fd = fs.openSync(temp, 'wx');
+        created = true;
+        try { fs.writeSync(fd, String(now)); } finally { fs.closeSync(fd); }
+        fs.renameSync(temp, stamp);
+      } catch (e) {
+        if (created) { try { fs.unlinkSync(temp); } catch {} }
+        throw e;
+      }
       try { fs.unlinkSync(oldStamp); } catch {} // best-effort, fail-silent
     } catch {}
     return true;
