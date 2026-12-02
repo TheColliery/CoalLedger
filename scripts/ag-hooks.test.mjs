@@ -2,7 +2,7 @@
 // modelled Antigravity start (35a, CW-128). A bare interpreter (`"command": "node"`
 // with no script) is what the updater's `agy plugin import` left behind in the
 // parked dead file: Antigravity then runs `node` with the payload as a program,
-// and every hook of the plugin fails. Five legs:
+// and every hook of the plugin fails. Four legs:
 //   a. a pure checker over a hook manifest of either shape (Claude and Antigravity);
 //   b. every script an Antigravity entry names exists under that file's own root;
 //   c. a hermetic spawn of each entry of plugin/hooks.json as this test models
