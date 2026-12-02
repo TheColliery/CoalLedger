@@ -68,6 +68,7 @@ const TESTS = [
   'scripts/decide-upload.test.mjs',
   'scripts/prune-release-zips.test.mjs',
   'scripts/front-door-links.test.mjs',
+  'scripts/ag-hooks.test.mjs',
 ];
 
 // Top-level `return` is a SyntaxError in a real ESM module (unlike CJS, which
