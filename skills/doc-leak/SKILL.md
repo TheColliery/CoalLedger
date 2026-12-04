@@ -13,7 +13,7 @@ Answer in the USER'S language; keep technical terms, commands, paths, and check 
 Find prose that may cross the doc's audience boundary. EVERYTHING this canary reports is SUSPECTED—the human judges what is actually private.
 
 ## Gate
-Runs only when `docLeak` (`.coalledger.json`, global + project merge) is `true` (the default). A project whose docs never leave the machine sets it `false` and this canary stays silent. `publicMode` (same merge) `true` marks the project's docs as public-facing and raises the stakes of every finding.
+Runs only when `docLeak` is `true` (the default), as the engine below prints it. The engine reads `docLeak` and `publicMode` through the config cascade and prints the CLAMPED value in effect: a project file can turn the canary off, never back on over a global `false`. A project whose docs never leave the machine sets it `false` and this canary stays silent. Run `cd "<skill base dir>" && node ./lib/doc-leak-gate.mjs --list-path`, write the run list with your file tool to the exact path it prints (`{"root": "<absolute project folder>", "docs": []}`), then run exactly `cd "<skill base dir>" && node ./lib/doc-leak-gate.mjs --json --list`. If the engine fails, the canary does not run and says why. `publicMode` (same engine) `true` marks the project's docs as public-facing and raises the stakes of every finding.
 
 ## Parameters
 - **SCOPE:** named files (default when given) | docs about to be published/committed | whole repo public-facing docs—`.md`/`.mdx`/`.markdown`/`.rst`/`.txt`/`.adoc`/`.asciidoc`/`.org` (confirm first if > 20 files).

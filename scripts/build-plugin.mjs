@@ -70,6 +70,8 @@ export const DOC_QUALITY_ENGINE_DIR = path.join('skills', 'doc-quality', 'lib');
 export const DOC_CONSISTENCY_ENGINE_DIR = path.join('skills', 'doc-consistency', 'lib');
 // T-21 (order 29z): doc-standard's repository-scope pass is the same shape, a self-contained engine in its skill folder.
 export const DOC_STANDARD_ENGINE_DIR = path.join('skills', 'doc-standard', 'lib');
+// 36a (T-134): doc-leak's gate reads docLeak through the config clamp, the translation-pairs shape, one self-contained engine in its skill folder.
+export const DOC_LEAK_ENGINE_DIR = path.join('skills', 'doc-leak', 'lib');
 export const GENERATED = new Map([
   // CWK-137: repo-fs.mjs (the bounded, kind-gated repo-path reader) rides beside
   // md-checks.mjs the same way md-ast.mjs already does -- md-checks.mjs's own
@@ -111,6 +113,11 @@ export const GENERATED = new Map([
     path.join(DOC_STANDARD_ENGINE_DIR, f),
     path.join('scripts', 'lib', f),
   ]),
+  // 36a (T-134): doc-leak-gate.mjs imports repo-fs.mjs (the run list reader) and the config cascade, so each rides beside it in the skill folder.
+  ...['doc-leak-gate.mjs', 'repo-fs.mjs', 'config-load.mjs', 'config-schema.mjs', 'jsonc.mjs'].map((f) => [
+    path.join(DOC_LEAK_ENGINE_DIR, f),
+    path.join('scripts', 'lib', f),
+  ]),
 ]);
 
 const isTest = (p) => /\.test\.[cm]?js$/.test(p);
@@ -146,7 +153,9 @@ const isTest = (p) => /\.test\.[cm]?js$/.test(p);
 // The test runner (wave-run.mjs, stdout-sync.mjs, machine-reading.mjs adopted by blob id from the .github canon, and this room's test-plan.mjs, 09a) is likewise a development tool
 // that scripts/test.mjs calls and nothing installed does; it replaces test-spawn.mjs (08b), which was build-only for the same reason.
 // agy-probe.mjs (order 29c) is the same kind of tool: only scripts/agy-validate.test.mjs imports it, to probe the agy CLI from the test.
-const BUILD_ONLY_LIB_NAMES = new Set(['desc-cap.mjs', 'claude-ai-trim.mjs', 'pointer-check.mjs', 'emdash.mjs', 'lang-mechanics.mjs', 'release-shape.mjs', 'asset-upload-mode.mjs', 'release-prune.mjs', 'secret-scan.mjs', 'test-plan.mjs', 'wave-run.mjs', 'stdout-sync.mjs', 'machine-reading.mjs', 'git-env-census.mjs', 'git-env-census.vectors.mjs', 'git-env-pins.mjs', 'front-door-links.mjs', 'agy-probe.mjs', 'translation-pairs.mjs', 'repo-standard.mjs', 'git-answer.mjs']);
+// 36a (T-134): doc-leak-gate.mjs is an engine a skill runs from its own GENERATED copy (the translation-pairs.mjs shape), so the
+// wholesale scripts/lib copy does not ship it.
+const BUILD_ONLY_LIB_NAMES = new Set(['desc-cap.mjs', 'claude-ai-trim.mjs', 'pointer-check.mjs', 'emdash.mjs', 'lang-mechanics.mjs', 'release-shape.mjs', 'asset-upload-mode.mjs', 'release-prune.mjs', 'secret-scan.mjs', 'test-plan.mjs', 'wave-run.mjs', 'stdout-sync.mjs', 'machine-reading.mjs', 'git-env-census.mjs', 'git-env-census.vectors.mjs', 'git-env-pins.mjs', 'front-door-links.mjs', 'agy-probe.mjs', 'translation-pairs.mjs', 'repo-standard.mjs', 'git-answer.mjs', 'doc-leak-gate.mjs']);
 const isBuildOnlyLib = (p) => BUILD_ONLY_LIB_NAMES.has(path.basename(p));
 const isDistExcluded = (p) => isTest(p) || isBuildOnlyLib(p);
 

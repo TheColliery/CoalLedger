@@ -37,6 +37,7 @@ const TESTS = [
   'scripts/lib/emdash.test.mjs',
   'scripts/lib/lang-mechanics.test.mjs',
   'scripts/lib/translation-pairs.test.mjs',
+  'scripts/lib/doc-leak-gate.test.mjs',
   'scripts/lib/skill-shell-lines.test.mjs',
   'scripts/lib/run-list.test.mjs',
   'scripts/lib/run-list-engines.test.mjs',
