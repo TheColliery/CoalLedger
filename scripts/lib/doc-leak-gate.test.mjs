@@ -98,3 +98,14 @@ test('e: an unknown flag exits non-zero with a usage line on stderr; --help exit
   assert.equal(help.status, 0, `--help must exit 0: ${help.stderr}`);
   assert.match(help.stdout, /usage/i, 'the usage line goes to stdout');
 });
+
+// 36a INSPECT F1: the Gate line of both doc-leak SKILL copies calls the clamped engine and carries no plain-merge wording. The
+// reading is a file read, no spawn, so the red run swaps only the two SKILL copies in a temp tree.
+test('f: the doc-leak Gate line in both SKILL copies calls the clamped engine, with no plain-merge wording', () => {
+  for (const rel of ['skills/doc-leak/SKILL.md', 'plugin/skills/doc-leak/SKILL.md']) {
+    const lines = fs.readFileSync(path.join(here, '..', '..', rel), 'utf8').split(/\r?\n/);
+    const gate = lines.find((l) => /Runs only when `docLeak`/.test(l)) ?? '';
+    assert.match(gate, /node \.\/lib\/doc-leak-gate\.mjs --json --list/, `${rel}: the Gate line calls the clamped engine`);
+    assert.doesNotMatch(gate, /global \+ project merge/, `${rel}: the Gate line carries no plain-merge wording`);
+  }
+});
