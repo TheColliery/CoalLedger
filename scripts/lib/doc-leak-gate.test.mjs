@@ -109,3 +109,14 @@ test('f: the doc-leak Gate line in both SKILL copies calls the clamped engine, w
     assert.doesNotMatch(gate, /global \+ project merge/, `${rel}: the Gate line carries no plain-merge wording`);
   }
 });
+
+// 36p CHANGE 4 (T-137, N1): the stats suite-state line reads the clamped gate and runs no engine step. Stats is read-only:
+// --list-path removes the shared run list (repo-fs.mjs clearStaleList), so the line must not name it.
+test('g: the stats suite-state line reads the clamped gate in both copies and runs no --list-path step', () => {
+  for (const rel of ['commands/stats.md', 'plugin/commands/stats.md']) {
+    const lines = fs.readFileSync(path.join(here, '..', '..', rel), 'utf8').split(/\r?\n/);
+    const suite = lines.find((l) => /Suite state/.test(l)) ?? '';
+    assert.match(suite, /never a plain merge/, `${rel}: the suite-state line says the docLeak gate is never a plain merge`);
+    assert.doesNotMatch(suite, /--list-path/, `${rel}: the suite-state line runs no --list-path step (stats is read-only)`);
+  }
+});

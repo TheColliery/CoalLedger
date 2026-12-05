@@ -8,7 +8,6 @@
 // and nothing else on stdout. Every error goes to stderr with a non-zero exit. Zero-dep: node built-ins and the config
 // cascade that rides beside this file in the skill copy.
 import fs from 'node:fs';
-import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readRunList, runListLine, listPathCli } from './repo-fs.mjs';
 import { loadMergedConfig } from './config-load.mjs';
