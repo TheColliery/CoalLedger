@@ -2,6 +2,19 @@
 
 All notable changes to CoalLedger are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [SemVer](https://semver.org/) (the version lives in `.claude-plugin/plugin.json`).
 
+## [0.17.0-beta.29] - 2026-12-05
+
+stats stays read-only and reads the clamped gate; the gate names the clamp
+
+### Fixed
+- **`/stats` no longer removes the shared run list (`commands/stats.md`, CodeRabbit CLI review t453, CR-1).** The stats command is read-only, but the doc-leak step it named ran the engine's `--list-path`, which removes a stale run list. That step is gone from stats. Its `docLeak` line now shows the clamped value as the doc-leak engine last printed it, or `unknown` when `/doc-leak` has not run this session. No outside party's file or config triggers this: it is the user's own command on the user's own run-list folder, so it is not under `### Security`. — test: `scripts/lib/doc-leak-gate.test.mjs`.
+
+### Changed
+- **The house gate refuses a line that names a consent key and the cascade but not its clamp (`scripts/lib/config-keys.mjs`, T-136).** The consent keys are `coalledgerMode`, `updateMode`, `docLeak`, `scanEverything` and `disabledCanaries`; such a line must name the clamp (safer-value-wins). The repository's own `README.md` coalledgerMode line now names it. This is repository tooling and changes no installed behaviour. — test: `scripts/lib/config-keys.test.mjs`.
+- **The doc-leak engine drops an unused `node:path` import (CodeQL #59, #60; no behaviour change).** — test: `scripts/lib/doc-leak-gate.test.mjs`.
+
+The installed plugin moved in `commands/stats.md`, `skills/doc-leak/lib/doc-leak-gate.mjs` and `scripts/lib/config-keys.mjs`.
+
 ## [0.17.0-beta.28] - 2026-12-05
 
 the doc-leak gate reads docLeak through the config clamp on the agent route
