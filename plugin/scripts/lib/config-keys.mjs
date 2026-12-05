@@ -599,6 +599,11 @@ export const READ_PATH_EXCEPTIONS = {
   'commands/update.md:updateCheckDays': 'same line as updateMode, same reason -- the hand-edit fallback names both keys together',
 };
 
+// 36p (T-136): the CONSENT keys, the ones config-load.mjs clamps safer-value-wins: SAFER_ENUM's keys (config-load.mjs:504-509)
+// plus SAFER_UNION (config-load.mjs:510). config-keys.test.mjs pins this set to that source text, so drift fails loud.
+export const CONSENT_KEYS = new Set(['coalledgerMode', 'updateMode', 'docLeak', 'scanEverything', 'disabledCanaries']);
+const CLAMP_NAMED = /clamped|safer-value-wins/i;
+
 export function checkConfigReadPath({ schemaKeys, mdFiles = [], read, exceptions = READ_PATH_EXCEPTIONS }) {
   const findings = [];
   const seenExceptions = new Set();
@@ -620,16 +625,21 @@ export function checkConfigReadPath({ schemaKeys, mdFiles = [], read, exceptions
       if (!line.includes('.coalledger.json')) return;
       const hitKeys = schemaKeys.filter((k) => new RegExp('\\b' + k + '\\b').test(line));
       if (!hitKeys.length) return;
-      if (/global/i.test(line) && /project/i.test(line)) return; // the cascade is named -- exempt
+      // 36p (T-136): the cascade is named -- exempt, except for a CONSENT key, which must also name the clamp (CONSENT_KEYS above).
+      const cascadeNamed = /global/i.test(line) && /project/i.test(line);
+      const clampNamed = CLAMP_NAMED.test(line);
       for (const key of hitKeys) {
+        if (cascadeNamed && (!CONSENT_KEYS.has(key) || clampNamed)) continue;
         const id = fNorm + ':' + key;
         if (Object.hasOwn(exceptions, id)) { seenExceptions.add(id); continue; }
         findings.push({
           level: 'FAIL',
           msg: fNorm + ':' + (idx + 1) + ' names `.coalledger.json` beside the key `' + key
-            + '` with no cascade language (global+project) — a BARE, unclamped read path. Route through '
-            + 'the global+project merge (see commands/stats.md:11 for the correct wording), or declare '
-            + 'the mention in READ_PATH_EXCEPTIONS with the reason it is not a read instruction',
+            + (cascadeNamed
+              ? '` names the cascade but not its clamp, and it is a consent key (config-load.mjs clamps it safer-value-wins): name the clamp on this line'
+              : '` with no cascade language (global+project) — a BARE, unclamped read path. Route through '
+                + 'the global+project merge (see commands/stats.md:11 for the correct wording), or declare '
+                + 'the mention in READ_PATH_EXCEPTIONS with the reason it is not a read instruction'),
         });
       }
     });

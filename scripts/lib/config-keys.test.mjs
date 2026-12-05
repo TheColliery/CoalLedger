@@ -5,7 +5,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkConfigKeys, PENDING_KEYS, NOT_CONFIG, BLIND_KEYS, noticeRegion, checkConfigReadPath, READ_PATH_EXCEPTIONS } from './config-keys.mjs';
+import { checkConfigKeys, PENDING_KEYS, NOT_CONFIG, BLIND_KEYS, noticeRegion, checkConfigReadPath, READ_PATH_EXCEPTIONS, CONSENT_KEYS } from './config-keys.mjs';
 
 // In-memory surfaces: `read` is injected, so these drive the checker with no disk IO.
 const mem = (files) => (f) => {
@@ -616,4 +616,56 @@ test('config-keys U5: unresolved candidates are ordered by code unit, not by loc
   });
   const named = out.map((f) => f.msg.match(/config key (\S+) is named/)[1]);
   assert.deepEqual(named, ['abCd', 'abbX']);
+});
+
+// 36p CHANGE 3 (T-136): a consent key (one config-load.mjs clamps safer-value-wins) is exempt from the read-path check only when
+// its line also names the clamp. A non-consent key keeps the cascade exemption, so the old exemption survives where it is correct.
+test('read-path 36p: a consent key on a plain global + project line FAILs (the clamp is not named)', () => {
+  const out = checkConfigReadPath({
+    schemaKeys: ['docLeak'],
+    mdFiles: ['a.md'],
+    read: readMem({ 'a.md': 'Runs only when `.coalledger.json` `docLeak` is true (global + project merge).' }),
+    exceptions: {},
+  });
+  assert.equal(out.length, 1, 'a consent key described as a plain merge is refused');
+  assert.equal(out[0].level, 'FAIL');
+});
+
+test('read-path 36p: a consent key whose line names the clamp is silent', () => {
+  const out = checkConfigReadPath({
+    schemaKeys: ['docLeak'],
+    mdFiles: ['a.md'],
+    read: readMem({ 'a.md': 'Runs only when `.coalledger.json` `docLeak` is true (global + project merge, clamped safer-value-wins).' }),
+    exceptions: {},
+  });
+  assert.deepEqual(out, [], 'the clamp is named on the line -> silent');
+});
+
+test('read-path 36p: every consent key is refused on a plain-merge line; severityFloor (not clamped) keeps the exemption', () => {
+  for (const k of ['coalledgerMode', 'disabledCanaries', 'updateMode', 'scanEverything']) {
+    const out = checkConfigReadPath({
+      schemaKeys: [k],
+      mdFiles: ['a.md'],
+      read: readMem({ 'a.md': 'from `.coalledger.json`, global + project merge: `' + k + '`' }),
+      exceptions: {},
+    });
+    assert.equal(out.length, 1, k + ' is a consent key: a plain-merge line is refused');
+  }
+  const plain = checkConfigReadPath({
+    schemaKeys: ['severityFloor'],
+    mdFiles: ['a.md'],
+    read: readMem({ 'a.md': 'from `.coalledger.json`, global + project merge: `severityFloor`' }),
+    exceptions: {},
+  });
+  assert.deepEqual(plain, [], 'severityFloor is not clamped: the cascade still exempts it');
+});
+
+// 36p (T-136): CONSENT_KEYS is the config-load clamp set, read from config-load.mjs's own source (SAFER_ENUM keys + SAFER_UNION),
+// so a key added to or removed from the clamp fails this test until CONSENT_KEYS follows.
+test('read-path 36p: CONSENT_KEYS equals the keys config-load.mjs clamps (SAFER_ENUM + SAFER_UNION, read from its source)', () => {
+  const src = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), 'config-load.mjs'), 'utf8');
+  const enumBlock = /const SAFER_ENUM = \{([\s\S]*?)\n\};/.exec(src)[1];
+  const enumKeys = [...enumBlock.matchAll(/^\s*(\w+):/gm)].map((m) => m[1]);
+  const unionKeys = [...(/const SAFER_UNION = \[([^\]]*)\]/.exec(src)[1].matchAll(/'(\w+)'/g))].map((m) => m[1]);
+  assert.deepEqual([...CONSENT_KEYS].sort(), [...enumKeys, ...unionKeys].sort());
 });
