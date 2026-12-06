@@ -5,7 +5,7 @@ All notable changes to CoalLedger are documented here. Format: [Keep a Changelog
 ## [Unreleased]
 
 ### Changed
-- **The house gate takes the clamp word whole, and not negated (`scripts/lib/config-keys.mjs`, T-140).** A consent-key line now names its clamp only with `clamped` or `safer-value-wins` as a whole word, so `unclamped` no longer passes, and a negated mention (`not clamped`, `never clamped`, `no clamp`) does not count. Each occurrence is checked, so a plain mention beside a negated one still counts. The installed plugin moved in `plugin/scripts/lib/config-keys.mjs` (the dist copy). — test: `scripts/lib/config-keys.test.mjs`.
+- **The house gate takes the clamp word whole, and not negated (`scripts/lib/config-keys.mjs`, T-140).** A consent-key line now names its clamp only with `clamped` or `safer-value-wins` as a whole word, so `unclamped` no longer passes, and a negated mention (`not clamped`, `never clamped`, `no clamped`) does not count. Each occurrence is checked, so a plain mention beside a negated one still counts. The installed plugin moved in `plugin/scripts/lib/config-keys.mjs` (the dist copy). — test: `scripts/lib/config-keys.test.mjs`.
 
 ## [0.17.0-beta.29] - 2026-12-05
 
