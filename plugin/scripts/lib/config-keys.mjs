@@ -564,10 +564,12 @@ export function checkConfigKeys({
 //   PRIVACY.md (measured, not assumed) — same OUT verdict as
 //   checkConfigKeys above, independently re-confirmed for this rule.
 //
-// THE CASCADE-QUALIFIER TEST: a candidate line is exempt if it ALSO
-// contains both 'global' and 'project' (case-insensitive) — the two
-// words every correct cascade description in this room already uses
-// together, and neither word appears in any of the 7 real defect lines.
+// THE CASCADE-QUALIFIER TEST: a candidate line that contains both
+// 'global' and 'project' (case-insensitive) names the cascade. A
+// non-consent key on it is exempt; a CONSENT key on it must also name
+// its clamp (namesClamp, below). The two words are the ones every correct
+// cascade description in this room already uses together, and neither
+// word appears in any of the 7 real defect lines.
 // Chosen over a stricter verbatim-phrase match ("global + project
 // merge") because the two correct exemplars do not share one fixed
 // wording, only the two CONCEPTS — a verbatim match would have missed
@@ -602,7 +604,17 @@ export const READ_PATH_EXCEPTIONS = {
 // 36p (T-136): the CONSENT keys, the ones config-load.mjs clamps safer-value-wins: SAFER_ENUM's keys (config-load.mjs:504-509)
 // plus SAFER_UNION (config-load.mjs:510). config-keys.test.mjs pins this set to that source text, so drift fails loud.
 export const CONSENT_KEYS = new Set(['coalledgerMode', 'updateMode', 'docLeak', 'scanEverything', 'disabledCanaries']);
-const CLAMP_NAMED = /clamped|safer-value-wins/i;
+// 36u (T-140): the clamp word is WHOLE ("unclamped" is not the clamp) and NOT NEGATED on its line ("not clamped", "never
+// clamped", "no clamped", "n't clamped" say the merge is NOT clamped). Both checks are per occurrence, so one negated and one
+// plain occurrence on the same line still counts as named.
+const CLAMP_WORD = /(?<![a-z])(?:clamped|safer-value-wins)/gi;
+const NEGATED_BEFORE = /(?:\bnot|\bnever|\bno|n['’]t)\s+$/i;
+function namesClamp(line) {
+  for (const m of line.matchAll(CLAMP_WORD)) {
+    if (!NEGATED_BEFORE.test(line.slice(0, m.index))) return true;
+  }
+  return false;
+}
 
 export function checkConfigReadPath({ schemaKeys, mdFiles = [], read, exceptions = READ_PATH_EXCEPTIONS }) {
   const findings = [];
@@ -627,7 +639,7 @@ export function checkConfigReadPath({ schemaKeys, mdFiles = [], read, exceptions
       if (!hitKeys.length) return;
       // 36p (T-136): the cascade is named -- exempt, except for a CONSENT key, which must also name the clamp (CONSENT_KEYS above).
       const cascadeNamed = /global/i.test(line) && /project/i.test(line);
-      const clampNamed = CLAMP_NAMED.test(line);
+      const clampNamed = namesClamp(line);
       for (const key of hitKeys) {
         if (cascadeNamed && (!CONSENT_KEYS.has(key) || clampNamed)) continue;
         const id = fNorm + ':' + key;

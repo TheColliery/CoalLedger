@@ -1,7 +1,8 @@
 // 36a (T-134): the doc-leak engine prints the docLeak and publicMode values in effect AFTER the config clamp, so the agent's
-// route reads the value the conductor's offer reads (hooks-safety.md section 9). Each leg is a real spawn of the engine in a
+// route reads the value the conductor's offer reads (hooks-safety.md section 9). Legs a to e spawn the engine in a
 // sandbox: a fixture HOME with the global file, a fixture project with the project file, the run list written at the path
-// --list-path prints (the agent's file-tool step), then the engine read through --list --json.
+// --list-path prints (the agent's file-tool step), then the engine read through --list --json (legs a to d; leg e spawns it
+// for its flags only). Legs f and g spawn nothing: they read the SKILL and command text, which is data, never the engine.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

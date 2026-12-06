@@ -660,6 +660,32 @@ test('read-path 36p: every consent key is refused on a plain-merge line; severit
   assert.deepEqual(plain, [], 'severityFloor is not clamped: the cascade still exempts it');
 });
 
+// 36u (T-140): the clamp word must be WHOLE and NOT NEGATED. "unclamped" contains "clamped"; "not clamped" and "never clamped"
+// say the merge is NOT clamped. A consent-key line that says so is a finding, never an exemption.
+test('read-path 36u: a consent key whose line says the merge is UNclamped FAILs (the word sits inside "unclamped")', () => {
+  const out = checkConfigReadPath({
+    schemaKeys: ['docLeak'],
+    mdFiles: ['a.md'],
+    read: readMem({ 'a.md': 'Runs only when `.coalledger.json` `docLeak` is true (global + project merge, unclamped).' }),
+    exceptions: {},
+  });
+  assert.equal(out.length, 1, 'unclamped is not the clamp word: the line is a finding');
+  assert.equal(out[0].level, 'FAIL');
+});
+
+test('read-path 36u: a consent key whose line says the merge is not clamped, or never clamped, FAILs', () => {
+  for (const wording of ['not clamped', 'never clamped']) {
+    const out = checkConfigReadPath({
+      schemaKeys: ['docLeak'],
+      mdFiles: ['a.md'],
+      read: readMem({ 'a.md': 'Runs only when `.coalledger.json` `docLeak` is true (global + project merge, ' + wording + ').' }),
+      exceptions: {},
+    });
+    assert.equal(out.length, 1, 'a negated clamp ("' + wording + '") is a finding');
+    assert.equal(out[0].level, 'FAIL');
+  }
+});
+
 // 36p (T-136): CONSENT_KEYS is the config-load clamp set, read from config-load.mjs's own source (SAFER_ENUM keys + SAFER_UNION),
 // so a key added to or removed from the clamp fails this test until CONSENT_KEYS follows.
 test('read-path 36p: CONSENT_KEYS equals the keys config-load.mjs clamps (SAFER_ENUM + SAFER_UNION, read from its source)', () => {
