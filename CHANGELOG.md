@@ -2,6 +2,11 @@
 
 All notable changes to CoalLedger are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [SemVer](https://semver.org/) (the version lives in `.claude-plugin/plugin.json`).
 
+## [Unreleased]
+
+### Changed
+- **The house gate takes the clamp word whole, and not negated (`scripts/lib/config-keys.mjs`, T-140).** A consent-key line now names its clamp only with `clamped` or `safer-value-wins` as a whole word, so `unclamped` no longer passes, and a negated mention (`not clamped`, `never clamped`, `no clamp`) does not count. Each occurrence is checked, so a plain mention beside a negated one still counts. The installed plugin moved in `plugin/scripts/lib/config-keys.mjs` (the dist copy). — test: `scripts/lib/config-keys.test.mjs`.
+
 ## [0.17.0-beta.29] - 2026-12-05
 
 stats stays read-only and reads the clamped gate; the gate names the clamp
@@ -11,7 +16,7 @@ stats stays read-only and reads the clamped gate; the gate names the clamp
 
 ### Changed
 - **The house gate refuses a line that names a consent key and the cascade but not its clamp (`scripts/lib/config-keys.mjs`, T-136).** The consent keys are `coalledgerMode`, `updateMode`, `docLeak`, `scanEverything` and `disabledCanaries`; such a line must name the clamp (safer-value-wins). The repository's own `README.md` coalledgerMode line now names it. This is repository tooling and changes no installed behaviour. — test: `scripts/lib/config-keys.test.mjs`.
-- **The doc-leak engine drops an unused `node:path` import (CodeQL #59, #60; no behaviour change).** — test: `scripts/lib/doc-leak-gate.test.mjs`.
+- **The doc-leak engine drops an unused `node:path` import (CodeQL #59, #60; no behaviour change).** No test, because there is no behaviour change: nothing in the suite can tell an unused import from no import.
 
 The installed plugin moved in `commands/stats.md`, `skills/doc-leak/lib/doc-leak-gate.mjs` and `scripts/lib/config-keys.mjs`.
 
