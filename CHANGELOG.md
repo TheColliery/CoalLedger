@@ -2,10 +2,13 @@
 
 All notable changes to CoalLedger are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [SemVer](https://semver.org/) (the version lives in `.claude-plugin/plugin.json`).
 
-## [Unreleased]
+## [0.17.0-beta.30] - 2026-12-06
+
+the gate takes the clamp word whole; the receipt reads beta.29
 
 ### Changed
 - **The house gate takes the clamp word whole, and not negated (`scripts/lib/config-keys.mjs`, T-140).** A consent-key line now names its clamp only with `clamped` or `safer-value-wins` as a whole word, so `unclamped` no longer passes, and a negated mention (`not clamped`, `never clamped`, `no clamped`) does not count. Each occurrence is checked, so a plain mention beside a negated one still counts. The installed plugin moved in `plugin/scripts/lib/config-keys.mjs` (the dist copy). — test: `scripts/lib/config-keys.test.mjs`.
+- **`SECURITY.md`'s scan receipt now reads the beta.29 scan (30 findings, all false positive), and its line on the run-list instruction in `commands/stats.md:11` is dropped, since the scan no longer reports it (T-141).** Documentation only; nothing installed changes.
 
 ## [0.17.0-beta.29] - 2026-12-05
 
