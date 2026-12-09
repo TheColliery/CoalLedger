@@ -16,11 +16,20 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const GATE = path.join(HERE, 'secret-gate.mjs');
 const LIB = path.join(HERE, 'lib', 'secret-scan.mjs');
 const KEY = ['AK', 'IA', 'ABCDEFGHIJKLMNOP'].join(''); // an access-key-id shape, assembled so this file never carries one
+// The filler of the large blobs below is a SPACE, never a letter. These tests are about NUL positions, chunk edges and the decode bound, so the filler
+// byte is incidental, and a long run of letters is the one input the scanner is slow on in V8 12.4 (Node 22): every key pattern that may start
+// glued to the key before it (GLUE_START in lib/secret-scan.mjs) tries a bounded lookbehind at EVERY position of such a run, 5 to 150 times slower
+// than on Node 24 and 26 (measured 2026-12-01 on Node 22.22.0: one 300 KB blob took 2.9 s to scan, 0.02 s on Node 26; the oracle test alone ran 131 s against 7.7 s).
+// A space filler keeps every offset, NUL position and byte count, and the scan of it is cheap on every Node line.
+const FILL = 0x20;
 const ZERO = '0'.repeat(40);
 const made = [];
 // ONE sandbox of the test's own. Every fixture folder, every child's TEMP, TMP, TMPDIR, HOME and USERPROFILE live in it, and the
 // developer's global git configuration never applies (HOME and XDG_CONFIG_HOME are the sandbox, whose own global configuration is an empty file, and the system config is off).
 const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'secret-gate-sandbox-'));
+// test.after is skipped when the run ends early (an uncaught error, a call to process.exit) or the file throws while it loads; 'exit' still runs, so the sandbox goes then too.
+// It is registered on the line after the sandbox is made, before the write below can throw. A process killed from outside (a runner's timeout) runs neither, and its sandbox stays in the temp folder.
+process.once('exit', () => removeTree(SANDBOX, 5000));
 fs.writeFileSync(path.join(SANDBOX, '.gitconfig'), '');
 // A hook runs with GIT_DIR, GIT_INDEX_FILE and friends set; a fixture that inherited them would write into the repository
 // the hook runs for. So every fixture git call, and the gate under test, is handed an environment BUILT FROM NAMES, never a copy of the process's own: nothing the process
@@ -95,10 +104,14 @@ function removeTree(dir, budgetMs = 30000) {
     }
   }
 }
-test.after(() => { for (const d of [...made, SANDBOX]) removeTree(d); });
-// test.after is skipped when the run ends early (an uncaught error, a call to process.exit); 'exit' still runs, so the sandbox goes then too. A
-// process killed from outside (a runner's timeout) runs neither, and its sandbox stays in the temp folder.
-process.once('exit', () => removeTree(SANDBOX, 5000));
+// Every removal is attempted and a failed one is thrown at the end, so one folder that cannot be removed does not leave the others behind.
+test.after(() => {
+  const errors = [];
+  for (const d of [...made, SANDBOX]) {
+    try { removeTree(d); } catch (e) { errors.push(e); }
+  }
+  if (errors.length) throw new AggregateError(errors, `could not remove ${errors.length} scratch folder(s)`);
+});
 
 test('a clean tree passes: exit 0 and a PASS SECRETS line naming the files scanned', () => {
   const r = run(repo([{ 'README.md': 'hello\n' }]));
@@ -162,24 +175,49 @@ test('--pre-push --remote=<name>: a commit held only by another remote is scanne
   const toOrigin = run(dir, ['--pre-push', '--remote=origin'], stdin);
   assert.strictEqual(toOrigin.code, 1, toOrigin.out + toOrigin.err);
   assert.match(toOrigin.out, /pushed [0-9a-f]{12} "k\.txt":1 aws-access-key-id/);
-  for (const flags of [['--remote=other'], [], ['--remote=nosuchremote']]) {
+  for (const flags of [['--remote=other'], []]) {
     const r = run(dir, ['--pre-push', ...flags], stdin);
     assert.strictEqual(r.code, 0, `${flags.join(' ') || '(no --remote)'}: ${r.out}${r.err}`);
     assert.match(r.out, /pushed range: 1 ref\(s\), 0 commit\(s\)/);
   }
 });
 
-test('--pre-push --remote=<name> with a value that is not the name of a remote of this repository (a glob, a dash-led value, empty) is ignored and the scan falls back to every remote', () => {
+// A value that is not the name of a configured remote is a BARE URL (git hands the hook the remote's name, or the URL when the target has none). A bare URL names no remote and has no tracking refs of its own, so a new branch or
+// an unheld remote sha is read WHOLE: a commit another remote holds is not on the destination (the scanner's bareUrl option). An empty value is no value: every remote's refs count.
+test('--pre-push --remote=<value> where the value is no remote of this repository (a URL, a glob, a dash-led word) is a bare URL: a new branch is read whole, a commit another remote holds is scanned, and the note says so -- RED before 2026-12-03', () => {
   const dir = repo([{ 'a.txt': 'one\n' }, { 'k.txt': `${KEY}\n` }, { 'k.txt': null }]);
   git(dir, 'remote', 'add', 'other', 'https://example.invalid/p.git');
   const tip = git(dir, 'rev-parse', 'HEAD');
   git(dir, 'update-ref', 'refs/remotes/other/main', tip);
   const stdin = `refs/heads/main ${tip} refs/heads/main ${ZERO}\n`;
-  for (const bad of ['--remote=*', '--remote=--all', '--remote=ot*', '--remote=']) {
-    const r = run(dir, ['--pre-push', bad], stdin);
-    assert.strictEqual(r.code, 0, `${bad}: ${r.out}${r.err}`);
-    assert.match(r.out, /pushed range: 1 ref\(s\), 0 commit\(s\)/, bad);
+  for (const bare of ['--remote=https://example.invalid/new.git', '--remote=nosuchremote', '--remote=*', '--remote=--all', '--remote=ot*']) {
+    const r = run(dir, ['--pre-push', bare], stdin);
+    assert.strictEqual(r.code, 1, bare + ': ' + r.out + r.err);
+    assert.match(r.out, /pushed [0-9a-f]{12} "k\.txt":1 aws-access-key-id/, bare);
   }
+  const clean = repo([{ 'a.txt': 'one\n' }, { 'b.txt': 'two\n' }]);
+  const cleanTip = git(clean, 'rev-parse', 'HEAD');
+  const ok = run(clean, ['--pre-push', '--remote=https://example.invalid/new.git'], `refs/heads/main ${cleanTip} refs/heads/main ${ZERO}\n`);
+  assert.strictEqual(ok.code, 0, ok.out + ok.err);
+  assert.match(ok.out, /pushed range: 1 ref\(s\), 2 commit\(s\)/);
+  assert.match(ok.out, /a push to a bare URL names no remote: a new branch or an unheld remote sha is read whole/, 'the note says what the range was measured against');
+});
+
+test('--pre-push --remote=<bare URL> with a remote sha this clone holds still reads only remote..local; an empty value is no value (every remote counts); a named remote says so in the note', () => {
+  const dir = repo([{ 'a.txt': 'one\n' }, { 'k.txt': `${KEY}\n` }, { 'k.txt': null }]);
+  git(dir, 'remote', 'add', 'other', 'https://example.invalid/p.git');
+  const tip = git(dir, 'rev-parse', 'HEAD');
+  const keyCommit = git(dir, 'rev-parse', 'HEAD~1');
+  const held = run(dir, ['--pre-push', '--remote=https://example.invalid/new.git'], `refs/heads/main ${tip} refs/heads/main ${keyCommit}\n`);
+  assert.strictEqual(held.code, 0, 'a held remote sha: the range is the one commit after it, which holds no key: ' + held.out + held.err);
+  assert.match(held.out, /pushed range: 1 ref\(s\), 1 commit\(s\)/);
+  git(dir, 'update-ref', 'refs/remotes/other/main', tip);
+  const empty = run(dir, ['--pre-push', '--remote='], `refs/heads/main ${tip} refs/heads/main ${ZERO}\n`);
+  assert.strictEqual(empty.code, 0, empty.out + empty.err);
+  assert.match(empty.out, /pushed range: 1 ref\(s\), 0 commit\(s\)/);
+  assert.match(empty.out, /measured against every remote's tracking refs/);
+  const named = run(dir, ['--pre-push', '--remote=other'], `refs/heads/main ${tip} refs/heads/main ${ZERO}\n`);
+  assert.match(named.out, /measured against "other"'s tracking refs/);
 });
 
 test('a pushed tag whose target is not a commit is refused by name, never scanned unread', () => {
@@ -407,20 +445,39 @@ test('a git.exe planted in the scanned checkout is never run in git\'s place on 
 
 // A staged binary blob is streamed past, never held: the batch is read as a stream, and a blob whose every path has a binary-looking name is judged
 // on its first bytes and dropped as it passes. The witness is the gate's PEAK memory (process.resourceUsage().maxRSS, written at exit by a preload),
-// compared with the same gate on the same tree before the blob is staged: holding the blob (the whole batch in one buffer, or the blob kept whole)
-// raises the peak by at least the blob's size (twice it, where the parts are joined at the end); streaming leaves only the pipe's chunks waiting for
-// the collector, measured at 38 to 44 MiB for a 64 MiB blob under a loaded suite. So the bound is the blob's own size, and 128 MiB keeps that margin
-// wide while the leg stays cheap (a few seconds) in every room's pre-commit and pre-push. The blob is piped into git, never written as a file or held in memory here.
+// compared with the same gate on the same tree before the blob is staged. A peak also counts chunks already let go that still wait for the collector,
+// and how long they wait is the runtime's choice: without a forced collection the growth for this 128 MiB blob read 49.7 to 53.5 MiB on one Windows
+// machine (node 26.14.0, 15 readings) and 131.0 to 141.5 MiB in three red readings on a Linux runner (node 26), where a held blob would read too. So the
+// preload runs the collector (--expose-gc) each time another 4 MiB has come out of cat-file: the chunks the gate let go are freed before they pile
+// up. The peak is a high-water mark and never falls: a blob the gate holds is in it whole, a blob streamed past only by the chunks not yet
+// freed. With that, on the same machine: 14.9 to 22.0 MiB (30 readings), and 141.5 to 143.0 MiB for a gate made to hold the blob (its passing
+// pieces, the whole batch, or the blob in one buffer). The bound is the blob's own size, because holding the blob raises the peak by at least that.
+// A run in which the collector did not run fails. The leg stays cheap (a few seconds) in every room's pre-commit and pre-push, and the blob is piped
+// into git, never written as a file or held in memory here.
 const PEAK_PRELOAD = path.join(SANDBOX, 'peak-rss.preload.mjs');
 fs.writeFileSync(PEAK_PRELOAD, "import fs from 'node:fs';\nprocess.on('exit', () => fs.writeFileSync(process.env.GATE_PEAK_OUT, String(process.resourceUsage().maxRSS * 1024)));\n");
+// This leg's own preload: the same peak, plus the forced collections and their count.
+const STREAM_PRELOAD = path.join(SANDBOX, 'stream-peak.preload.mjs');
+fs.writeFileSync(STREAM_PRELOAD, [
+  "import cp from 'node:child_process';",
+  "import fs from 'node:fs';",
+  "import { syncBuiltinESMExports } from 'node:module';",
+  'let streamed = 0;',
+  'let collected = 0;',
+  'const orig = cp.spawn;',
+  "cp.spawn = function (file, args) { const c = orig.apply(this, arguments); if (Array.isArray(args) && args.includes('cat-file')) c.stdout.on('data', (d) => { streamed += d.length; if (streamed >= (collected + 1) * (4 << 20)) { globalThis.gc(); collected++; } }); return c; };",
+  'syncBuiltinESMExports();',
+  "process.on('exit', () => fs.writeFileSync(process.env.GATE_PEAK_OUT, [process.resourceUsage().maxRSS * 1024, collected].join(' ')));",
+].join('\n'));
 const BIG_BLOB_BYTES = 128 << 20;
-test('a staged binary blob is streamed past, never held: the gate passes, names it nowhere, and its peak memory grows by far less than the blob', async () => {
+test('a staged binary blob is streamed past, never held: the gate passes, names it nowhere, and its peak memory grows by far less than the blob', async (t) => {
   const dir = repo([{ 'README.md': 'hello\n' }]);
   const count = (out) => (/^PASS SECRETS: tree scan of (\d+) tracked text file/m.exec(out) || [])[1];
   const peakOut = path.join(SANDBOX, `peak-${made.length}.txt`);
   const measured = () => {
-    const r = run(dir, [], '', { NODE_OPTIONS: `--import ${pathToFileURL(PEAK_PRELOAD).href}`, GATE_PEAK_OUT: peakOut }, 120000);
-    return { r, peak: Number(fs.readFileSync(peakOut, 'utf8')) };
+    const r = run(dir, [], '', { NODE_OPTIONS: `--expose-gc --import ${pathToFileURL(STREAM_PRELOAD).href}`, GATE_PEAK_OUT: peakOut }, 120000);
+    const [peak, collected] = fs.readFileSync(peakOut, 'utf8').split(' ').map(Number);
+    return { r, peak, collected };
   };
   const base = measured();
   assert.strictEqual(base.r.code, 0, base.r.out + base.r.err);
@@ -445,7 +502,9 @@ test('a staged binary blob is streamed past, never held: the gate passes, names 
   assert.strictEqual(big.r.code, 0, big.r.out + big.r.err);
   assert.strictEqual(count(big.r.out), before, 'the binary blob is not counted as a text file: ' + big.r.out);
   assert.doesNotMatch(big.r.out, /big\.bin/);
+  assert.ok(big.collected >= 16, `the collector ran while the blob streamed past: ${big.collected} collections`);
   const grew = big.peak - base.peak;
+  t.diagnostic(`peak growth ${(grew / 1048576).toFixed(1)} MiB for a ${BIG_BLOB_BYTES / 1048576} MiB blob, ${big.collected} collections`);
   assert.ok(grew < BIG_BLOB_BYTES, `the peak grew by ${(grew / 1048576).toFixed(1)} MiB for a ${BIG_BLOB_BYTES / 1048576} MiB blob: the blob was held`);
 });
 
@@ -854,12 +913,12 @@ test('wide text past the decode bound fails the scan by name, costs a few times 
 test('the decode bound gives wide text past it one hit that follows its bytes, never bounds other text, and long UTF-32 decodes whole', async () => {
   const { scanBytes, wideTexts, WIDE_DECODE_MAX_BYTES, WIDE_TOO_LARGE } = await import(pathToFileURL(LIB).href);
   const wide = (fill) => { const b = Buffer.alloc(WIDE_DECODE_MAX_BYTES + 2); for (let i = 0; i < b.length; i += 2) b[i] = i % LINE_BYTES === 0 ? 0x0a : fill; return b; };
-  const one = scanBytes(wide(0x61), 'w.bin');
-  const two = scanBytes(wide(0x62), 'w.bin');
+  const one = scanBytes(wide(FILL), 'w.bin');
+  const two = scanBytes(wide(FILL + 1), 'w.bin');
   assert.deepStrictEqual(one.map((h) => [h.line, h.pattern]), [[1, WIDE_TOO_LARGE]]);
   assert.notStrictEqual(one[0].fp, two[0].fp, 'other bytes ask again');
-  assert.notStrictEqual(scanBytes(wide(0x61), 'v.bin')[0].fp, one[0].fp, 'the same bytes at another path ask again');
-  const plain = Buffer.alloc(WIDE_DECODE_MAX_BYTES + 2, 0x61);
+  assert.notStrictEqual(scanBytes(wide(FILL), 'v.bin')[0].fp, one[0].fp, 'the same bytes at another path ask again');
+  const plain = Buffer.alloc(WIDE_DECODE_MAX_BYTES + 2, FILL);
   for (let i = 0; i < plain.length; i += LINE_BYTES) plain[i] = 0x0a;
   Buffer.from('\nid ' + KEY + '\n', 'latin1').copy(plain, plain.length - 40); // a key near the end, so a scan that skips ordinary text past the bound cannot pass as clean
   assert.deepStrictEqual(scanBytes(plain, 'a.txt').map((h) => h.pattern), ['aws-access-key-id'], 'ordinary text past the decode bound is still scanned whole, with no too-large hit');
@@ -871,7 +930,7 @@ test('the decode bound gives wide text past it one hit that follows its bytes, n
 test('wide text of exactly the decode bound is still scanned, with no too-large hit', async () => {
   const { scanBytes, WIDE_DECODE_MAX_BYTES } = await import(pathToFileURL(LIB).href);
   const b = Buffer.alloc(WIDE_DECODE_MAX_BYTES);
-  for (let i = 0; i < b.length; i += 2) b[i] = i % LINE_BYTES === 0 ? 0x0a : 0x61;
+  for (let i = 0; i < b.length; i += 2) b[i] = i % LINE_BYTES === 0 ? 0x0a : FILL;
   const key = Buffer.from(`\nid ${KEY}\n`, 'utf16le');
   key.copy(b, b.length - key.length);
   assert.deepStrictEqual(scanBytes(b, 'edge.bin').map((h) => h.pattern), ['aws-access-key-id']);
@@ -944,7 +1003,7 @@ test('a binary-named UTF-16 file past 64 KiB is scanned whether its wide-reading
 // the gate's verdict compared with scanning the whole buffer (looksBinary and wideKinds, then scanBytes), so a clever per-piece rule cannot pass by matching two shapes.
 const WIT_SIZE = 400000;
 const witTail = () => {
-  const b = Buffer.alloc(WIT_SIZE, 0x41);
+  const b = Buffer.alloc(WIT_SIZE, FILL);
   for (let i = 1; i <= 12; i++) b[i * 100 + (i % 2) * 2] = 0;
   for (const p of [151, 351, 551, 751]) b[p] = 0; // 4 on odd positions: the 8,000-byte prefix reads binary, not wide, so the blob is dropped and judged by its totals
   Buffer.from('\nid ' + KEY + '\n', 'utf16le').copy(b, 8000);
@@ -955,14 +1014,14 @@ const witTail = () => {
 // floor of 12, so dropped); the second 64 KiB piece holds the key line (25 on odd positions) and 8 on even positions beside it (25 is under 4 times 8, so it is not wide on its own). Only the totals read wide
 // (36 odd against 8 even), so a gate that counts only after the drop misses it. `secret` stands in for the key in a twin that holds none.
 const witPredrop = (secret = KEY) => {
-  const b = Buffer.alloc(WIT_SIZE, 0x41);
+  const b = Buffer.alloc(WIT_SIZE, FILL);
   for (let k = 0; k < 11; k++) b[1001 + k * 600] = 0; // 11 NULs on odd positions, all at offset 1 mod 4, inside the prefix
   Buffer.from('\nid ' + secret + '\n', 'utf16le').copy(b, 70000); // 25 on odd positions, split between offsets 1 and 3 mod 4
   for (let k = 0; k < 8; k++) b[72000 + k * 202] = 0; // 8 on even positions, split between offsets 0 and 2 mod 4, so no UTF-32 reading either
   return b;
 };
 const witSplit = () => {
-  const b = Buffer.alloc(WIT_SIZE, 0x41);
+  const b = Buffer.alloc(WIT_SIZE, FILL);
   b[100] = 0;
   for (const p of [130800, 130804, 130810, 130814, 131300, 131304, 131310, 131314]) b[p] = 0;
   Buffer.from('\nid ' + KEY + '\n', 'utf16le').copy(b, 131048);
@@ -984,7 +1043,7 @@ test('a binary-named blob whose wide-text evidence is split across pieces, each 
 test('the gate\'s verdict on a binary-named blob equals the whole-buffer verdict across the wide-text rule\'s thresholds and chunk edges (the oracle)', async () => {
   const { wideKinds, looksBinary, scanBytes, spelledHits } = await import(pathToFileURL(LIB).href);
   const make = (opposing, keyAt, later, secret = KEY) => {
-    const b = Buffer.alloc(300000, 0x41);
+    const b = Buffer.alloc(300000, FILL);
     b[3] = 0; // one NUL in the prefix: git's rule calls the blob binary
     for (let i = 0; i < opposing; i++) b[200 + i * 100 + (i % 2) * 2] = 0; // even positions, split between offsets 0 and 2 mod 4
     Buffer.from('\nid ' + secret + '\n', 'utf16le').copy(b, keyAt);
@@ -1236,7 +1295,7 @@ test('a key in a wide spelling is reported in a file with no mark whose NULs do 
   assert.deepStrictEqual(lines(mixed16), [[2, 'github-token'], [3, 'github-token']], 'UTF-16, balanced orders: both keys, each on the raw line where it sits');
   const mixed32 = Buffer.concat([u32('\n ' + T + '\n ', false), u32(T, true)]);
   assert.deepStrictEqual(lines(mixed32), [[2, 'github-token'], [3, 'github-token']], 'UTF-32, balanced orders: both keys');
-  // the reviewer's M-a (the 7edf02c review's M2): the big-endian part holds only short ASCII runs (a CJK character every 8 units), the key sits in the little-endian part
+  // a reviewer's witness: the big-endian part holds only short ASCII runs (a CJK character every 8 units), the key sits in the little-endian part
   const shortWords = (n) => Array.from({ length: n }, (_, i) => 'word' + (i % 10) + 'ab' + String.fromCharCode(0x4e2d)).join('');
   const ma = Buffer.concat([be16(shortWords(60) + '\n'), le16('\n ' + T + '\n' + 'pad '.repeat(40))]);
   assert.deepStrictEqual(wideKinds(ma), [], 'M-a: the skew test does not read it');
@@ -1806,4 +1865,20 @@ test('--drop-twin keeps only the entry it names: another file with the same blob
   const named = run(dir, [`--drop-twin=${odd}:${hex('.gitkeep')}:${empty}`]);
   assert.strictEqual(named.code, 0, named.out + named.err);
   assert.deepStrictEqual(names(), before.filter((x) => x !== oddName.toString('latin1')), 'only the named entry was dropped, and the named one kept');
+});
+
+// A CodeRabbit finding on a room copy of the scanner said the spelled search (a key written in a wide spelling inside a file that is binary and not wide text) misses the stateless GitHub App token, whose body holds dots,
+// hyphens and underscores after the prefix. Read at the canon on 2026-12-01 it does not: the token is found in its wide spelling as in plain text, and this holds it so (the classic token beside it is the control).
+test('a stateless GitHub App token written in a wide spelling inside a binary file that is not wide text is found by the spelled search, as the classic one is', async () => {
+  const { spelledHits, wideKinds, scanText } = await import(pathToFileURL(LIB).href);
+  const pad = Buffer.alloc(400, 0x81);
+  for (let q = 3; q < pad.length; q += 7) pad[q] = 0; // NULs on both parities: binary, never wide
+  const classic = 'gh' + 'p_' + 'A'.repeat(36);
+  const stateless = 'gh' + 's_' + '12345.' + 'A'.repeat(60) + '.' + 'B'.repeat(60) + '-_' + 'c'.repeat(10);
+  for (const [name, token] of [['classic', classic], ['stateless', stateless]]) {
+    assert.deepStrictEqual(scanText('id ' + token + '\n', 'a.txt').map((h) => h.pattern), ['github-token'], name + ': the plain-text reading finds it (the premise)');
+    const bytes = Buffer.concat([pad, Buffer.from('\nid ' + token + '\n', 'utf16le'), pad]);
+    assert.deepStrictEqual(wideKinds(bytes), [], name + ': the file is not wide text, so only the spelled search can see the key');
+    assert.deepStrictEqual(spelledHits(bytes, 'b.bin').map((h) => h.pattern), ['github-token'], name + ': the spelled search finds the key in its wide spelling');
+  }
 });

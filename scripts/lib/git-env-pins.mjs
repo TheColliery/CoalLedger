@@ -12,7 +12,12 @@ export const ROOM_GIT_ENV_PINS = [
   },
   {
     rel: 'scripts/secret-gate.mjs',
-    blob: '675818d00324205bb99234cdd365696b3190041c',
-    why: 'the canon secret gate, byte equal to the .github canon at 3973e88: it keeps GIT_INDEX_FILE and GIT_CEILING_DIRECTORIES by design (commit mode reads the commit\'s own index, which a hook names through that variable), so its gitEnv() copies process.env minus the other GIT_ names; the census refuses its one execFileSync (line 78, gitIn) and the canon ships the same blob',
+    blob: '56141aa7f11aafa16f56a3da8ffb1628307fe42a',
+    why: 'the canon secret gate, re-copied byte for byte at .github 3496ac2a (45e2; the old pin was 675818d0 at 3973e88): it keeps GIT_INDEX_FILE and GIT_CEILING_DIRECTORIES by design (commit mode reads the commit\'s own index, which a hook names through that variable), so its gitEnv() copies process.env minus the other GIT_ names; the census refuses its one execFileSync (line 78, gitIn) and the canon ships the same blob',
+  },
+  {
+    rel: 'scripts/front-door-links.test.mjs',
+    blob: '372d0a336f84eec525363f1caeed309d1f1f4e2e',
+    why: 'the canon front-door-links test, byte-equal to .github 3496ac2a (45e2; a copy this room cannot fix room-side, the same carve-out as the canon copies above): four fixture spawns (lines 180, 258, 269, 285) run git with childEnv(), an env the census reads neither as gitEnv() nor as an allowlist of named keys; the file itself defines childEnv() with the GIT_ names it strips, and the census refuses the four sites by shape, so the pin hides exactly this file',
   },
 ];

@@ -15,7 +15,9 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WAVE_RUN = path.join(HERE, 'wave-run.mjs');
 const MACHINE_READING = path.join(HERE, 'machine-reading.mjs');
 const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), 'wave-run-test-'));
-test.after(() => fs.rmSync(SANDBOX, { recursive: true, force: true }));
+// The sandbox is removed by an 'exit' handler, registered on the line after it is made, before a write below can throw. test.after is skipped when the run ends early (an uncaught error, a call to
+// process.exit) or the file throws while it loads; 'exit' still runs, so the sandbox goes then too, and there is no test.after here. A process killed from outside (a runner's timeout) runs neither.
+process.once('exit', () => { try { fs.rmSync(SANDBOX, { recursive: true, force: true }); } catch (e) { process.exitCode = 1; console.error('could not remove ' + SANDBOX + ': ' + e.message); } });
 
 // The room-supplied numbers of every run here: a heap cap, a clock per file, a whole-run deadline.
 const LIMITS = { heapMb: 512, fileTimeoutMs: 20000, deadlineMs: 60000 };
@@ -260,7 +262,7 @@ test('refuses a run with no finite clock, a duplicate file or an empty roster: t
 // ---- the reading itself: the byte-equal core, called as a child --------------------------------------------------------------------------
 // CoalFace's machine-reading.mjs, adopted by blob id and NEVER edited here (the owner's rule, an improvement found here goes back to CoalFace, whose head builds it in its own belt,
 // and this folder re-adopts by blob id). Source: CoalFace commit 87e5cfb (the file at skills/coalface/scripts/machine-reading.mjs, its plugin/ twin the same blob).
-const MACHINE_READING_BLOB = '12192a84b9bcce37573e236410b2b16da8db5257'; // re-pinned 2026-11-15: CoalFace 87e5cfb, skills/coalface/scripts/machine-reading.mjs (the entry guard compares real paths); was 5f861a34 (82f8eaf)
+const MACHINE_READING_BLOB = '9e73258f6215350d87f0240aa422f66d69bb3c14'; // re-pinned 2026-12-01: CoalFace 923399f, skills/coalface/scripts/machine-reading.mjs (two comments name no house id any more); was 12192a84 (87e5cfb)
 test('machine-reading.mjs is CoalFace\'s file byte for byte (its git blob id, line endings as the repository stores them)', () => {
   const text = fs.readFileSync(MACHINE_READING).toString('utf8').replace(/\r\n/g, '\n');
   const body = Buffer.from(text, 'utf8');
@@ -333,7 +335,7 @@ test('defaultRead hands the reader child the environment it is given, and inheri
   // The inherit leg runs inside a parent this test sandboxes (its own HOME), so the reader inherits that, never the operator's HOME and TEMP
   const parentHome = path.join(SANDBOX, 'inherit-home');
   const code = `const { defaultRead } = await import(${JSON.stringify(pathToFileURL(WAVE_RUN).href)}); const r = await defaultRead({ readerPath: ${JSON.stringify(probe)}, timeoutMs: ${LIMITS.fileTimeoutMs} })({ running: 1 }); console.log(JSON.stringify(r.raw));`;
-  const parent = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', code], { encoding: 'utf8', timeout: 60000, env: sandboxEnv({ HOME: parentHome }) });
+  const parent = spawnSync(process.execPath, ['--max-old-space-size=256', '--input-type=module', '-e', code], { encoding: 'utf8', timeout: 60000, env: { ...sandboxEnv(), HOME: parentHome } });
   assert.equal(parent.status, 0, parent.stderr);
   assert.equal(JSON.parse(parent.stdout.trim()).home, parentHome, 'with no environment given, the reader inherits its parent\'s (here a sandboxed parent)');
 });
@@ -343,8 +345,10 @@ test('defaultRead hands the reader child the environment it is given, and inheri
 const BASE_ENV_KEYS = ['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'PATHEXT', 'ComSpec'];
 const sandboxEnv = (extra = {}) => ({
   ...Object.fromEntries(BASE_ENV_KEYS.filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]])),
-  HOME: SANDBOX, USERPROFILE: SANDBOX, TEMP: SANDBOX, TMP: SANDBOX, TMPDIR: SANDBOX, GIT_CEILING_DIRECTORIES: path.dirname(SANDBOX), GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CEILING_DIRECTORIES: path.dirname(SANDBOX), GIT_CONFIG_NOSYSTEM: '1',
   ...extra,
+  // the home and temp keys come after the caller's object: a case that needs another folder writes it after the spread of this answer
+  HOME: SANDBOX, USERPROFILE: SANDBOX, TEMP: SANDBOX, TMP: SANDBOX, TMPDIR: SANDBOX,
 });
 const cli = (args, extra) => spawnSync(process.execPath, [WAVE_RUN, ...args], { cwd: SANDBOX, encoding: 'utf8', timeout: 90000, env: sandboxEnv(extra) });
 // Every runWaves child of this file gets the same sandbox: the runner hands `env` to each test child as it is, so a process.env there leaked the operator's own.
@@ -504,8 +508,8 @@ test('the stdout preload switches BOTH pipes, stdout and stderr, to blocking (a 
   // Under the canon runner every child inherits the preload through NODE_OPTIONS, and NODE_OPTIONS imports run BEFORE the command line's, so a recorder
   // started the old way sees nothing. This child therefore gets an EMPTY NODE_OPTIONS (its heap cap rides its own argv) and loads the preload only by the flag below: the test means the same
   // alone and under the runner, and the runner's claim that every node process of the run inherits the preload stays true (the preload is not moved onto a command line).
-  const probe = (extra, env) => spawnSync(process.execPath, ['--max-old-space-size=256', ...extra, '-e', 'console.log(JSON.stringify(globalThis.__calls))'], { encoding: 'utf8', timeout: 30000, env });
-  const r = probe(['--import', pathToFileURL(rec).href, '--import', STDOUT_SYNC_URL], sandboxEnv({ NODE_OPTIONS: '' }));
+  const probe = (extra, over = {}) => spawnSync(process.execPath, ['--max-old-space-size=256', ...extra, '-e', 'console.log(JSON.stringify(globalThis.__calls))'], { encoding: 'utf8', timeout: 30000, env: sandboxEnv({ NODE_OPTIONS: '', ...over }) });
+  const r = probe(['--import', pathToFileURL(rec).href, '--import', STDOUT_SYNC_URL]);
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(JSON.parse(r.stdout.trim()).sort(), ['stderr:true', 'stdout:true']);
   // the control: the shape the runner hands a child (the preload already in NODE_OPTIONS) runs the preload first, so a recorder behind it sees no call -- why the strip above is needed

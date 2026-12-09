@@ -39,14 +39,14 @@ test('pins are blob-bound: one edited byte spends the pin, and a pin names its f
   assert.ok(scanGitSpawns([f], [{ ...pin, rel: 'scripts/other.mjs' }]).findings.length >= 1);
 });
 
-test('the files that left the pin list read clean with NO pin: the canon secret-gate.test.mjs (the canon file at .github 3973e88, bfc2eb4d), the canon secret-scan.test.mjs (.github 90c1933, 663dd5ac), verify.mjs and verify.test.mjs (fixed room-side), and the canon release-notes pair', () => {
+test('the files that left the pin list read clean with NO pin: the canon secret-gate.test.mjs (the canon file at .github 3496ac2a, 5245964f), the canon secret-scan.test.mjs (.github 3496ac2a, 1511ac3c), verify.mjs and verify.test.mjs (fixed room-side), and the canon release-notes pair (.github 3496ac2a, 45e95ef9 and 91f12131)', () => {
   for (const rel of ['scripts/secret-gate.test.mjs', 'scripts/secret-scan.test.mjs', 'scripts/verify.mjs', 'scripts/verify.test.mjs', 'scripts/release-notes.mjs', 'scripts/release-notes.test.mjs']) {
     const f = read(rel);
     const r = scanGitSpawns([f], []);
     assert.deepEqual(r.findings, [], `${rel} is refused now`);
   }
-  assert.equal(gitBlobId(read('scripts/secret-gate.test.mjs').text), 'bfc2eb4dcd5d569a5abae7f6bb5dffc841544beb');
-  assert.equal(gitBlobId(read('scripts/secret-scan.test.mjs').text), '663dd5ac974dffc94811a830ce6a8d6fa86becce', 'the canon copy at .github 90c1933, the parity blob');
-  assert.ok(gitBlobId(read('scripts/release-notes.mjs').text).startsWith('eaa72db7'));
-  assert.ok(gitBlobId(read('scripts/release-notes.test.mjs').text).startsWith('fb7bb9c3'));
+  assert.equal(gitBlobId(read('scripts/secret-gate.test.mjs').text), '5245964ffcea589c409c8812e26c736adaa13663');
+  assert.equal(gitBlobId(read('scripts/secret-scan.test.mjs').text), '1511ac3c732c12adf37879056c6ad0ea81c5835b', 'the canon copy at .github 3496ac2a, the parity blob');
+  assert.ok(gitBlobId(read('scripts/release-notes.mjs').text).startsWith('45e95ef9'));
+  assert.ok(gitBlobId(read('scripts/release-notes.test.mjs').text).startsWith('91f12131'));
 });
