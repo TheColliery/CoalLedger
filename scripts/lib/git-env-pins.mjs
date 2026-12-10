@@ -18,6 +18,6 @@ export const ROOM_GIT_ENV_PINS = [
   {
     rel: 'scripts/front-door-links.test.mjs',
     blob: '372d0a336f84eec525363f1caeed309d1f1f4e2e',
-    why: 'the canon front-door-links test, byte-equal to .github 3496ac2a (45e2; a copy this room cannot fix room-side, the same carve-out as the canon copies above): four fixture spawns (lines 180, 258, 269, 285) run git with childEnv(), an env the census reads neither as gitEnv() nor as an allowlist of named keys; the file itself defines childEnv() with the GIT_ names it strips, and the census refuses the four sites by shape, so the pin hides exactly this file',
+    why: 'the canon front-door-links test, byte-equal to .github 3496ac2a (45e2; a copy this room cannot fix room-side, the same carve-out as the canon copies above): four fixture spawns (lines 180, 258, 269, 285) run git with childEnv() (lines 123-127): an allowlist of six system keys, the two FRONT_DOOR_LINKS_* timeouts, the caller\'s extra and a sandbox HOME and temp, so no GIT_* key of the caller reaches the child (line 180 adds only GIT_CEILING_DIRECTORIES); the census reads that helper neither as gitEnv() nor as an inline allowlist and refuses the four sites by shape, so the pin exempts exactly this blob',
   },
 ];
