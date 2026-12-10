@@ -125,6 +125,13 @@ const childEnv = (extra = {}) => ({
   FRONT_DOOR_LINKS_TIMEOUT_MS: '60000', FRONT_DOOR_LINKS_RETRY_MS: '10', ...extra,
   HOME: CHILD_HOME, USERPROFILE: CHILD_HOME, TEMP: CHILD_HOME, TMP: CHILD_HOME, TMPDIR: CHILD_HOME,
 });
+// A git child gets its own environment: the same named system keys, no system config, a search that stops at `ceiling`, and the sandbox home. Nothing a caller hands it is spread in,
+// so no GIT_ name of the operator (a hook exports GIT_DIR and GIT_INDEX_FILE) can reach it.
+const gitEnv = (ceiling = CHILD_HOME) => ({
+  ...Object.fromEntries(['PATH', 'Path', 'SystemRoot', 'SYSTEMROOT', 'PATHEXT', 'ComSpec'].filter((k) => process.env[k] !== undefined).map((k) => [k, process.env[k]])),
+  GIT_CONFIG_NOSYSTEM: '1', GIT_CEILING_DIRECTORIES: ceiling,
+  HOME: CHILD_HOME, USERPROFILE: CHILD_HOME, TEMP: CHILD_HOME, TMP: CHILD_HOME, TMPDIR: CHILD_HOME,
+});
 const run = (args, env = {}) => new Promise((resolve) => {
   const child = spawn(process.execPath, ['--max-old-space-size=512', CLI, ...args], { timeout: 60000, env: childEnv(env) });
   let stdout = ''; let stderr = '';
@@ -177,7 +184,7 @@ const readersAgree = (text) => sameLinks(simplify(extractLinks(text)), simplify(
 // of the same commit then passes on one machine and fails on another. The stated fallback: where the root is no git tree, or git is absent or answers an error, walk the disk (no dot folder, no node_modules). Git's search upward stops at the root's parent (GIT_CEILING_DIRECTORIES), so a root with no .git of its own is not read from the tree around it.
 const walkMarkdown = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.name.startsWith('.') || e.name === 'node_modules' ? [] : e.isDirectory() ? walkMarkdown(path.join(dir, e.name)) : e.name.endsWith('.md') ? [path.join(dir, e.name)] : []));
 const markdownToRead = (root) => {
-  const r = spawnSync('git', ['-C', root, 'ls-files', '-z', '--', '*.md'], { encoding: 'utf8', timeout: 30000, env: childEnv({ GIT_CEILING_DIRECTORIES: path.dirname(root) }) });
+  const r = spawnSync('git', ['-C', root, 'ls-files', '-z', '--', '*.md'], { encoding: 'utf8', timeout: 30000, env: gitEnv(path.dirname(root)) });
   if (r.error || r.status !== 0) return { source: 'walk', files: walkMarkdown(root) };
   return { source: 'git', files: r.stdout.split('\0').filter(Boolean).map((f) => path.join(root, f)).filter((f) => fs.existsSync(f)) };
 };
@@ -255,7 +262,7 @@ test('the allowance of the tree-wide comparison refuses a real disagreement: a l
 });
 
 // The tree-wide leg reads what git tracks (so a box's ignored scratch files do not change the verdict) and walks the disk only where the root is no git tree.
-const GIT_PROBE = spawnSync('git', ['--version'], { encoding: 'utf8', timeout: 10000, env: childEnv() });
+const GIT_PROBE = spawnSync('git', ['--version'], { encoding: 'utf8', timeout: 10000, env: gitEnv() });
 test('the tree-wide leg reads the tracked markdown files only, and falls back to a walk of the disk where the root is no git tree', { skip: GIT_PROBE.status !== 0 && 'no git on this machine' }, () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-md-'));
   try {
@@ -266,7 +273,7 @@ test('the tree-wide leg reads the tracked markdown files only, and falls back to
     const noTree = markdownToRead(dir);
     assert.equal(noTree.source, 'walk', 'no git tree: the fallback');
     assert.deepEqual(names(noTree), ['ignored.md', 'tracked.md'], 'the walk reads both');
-    const git = (...args) => spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 30000, env: childEnv() });
+    const git = (...args) => spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 30000, env: gitEnv(path.dirname(dir)) });
     assert.equal(git('init', '-q').status, 0);
     assert.equal(git('add', '--', 'tracked.md', '.gitignore').status, 0);
     const tree = markdownToRead(dir);
@@ -282,7 +289,7 @@ test('the tree-wide leg reads the tracked markdown files only, and falls back to
 test('a root with no .git that sits inside another git tree is walked, not read from the outer tree (the ceiling stops git\'s search at the root\'s parent) -- RED before 2026-12-03', { skip: GIT_PROBE.status !== 0 && 'no git on this machine' }, () => {
   const outer = fs.mkdtempSync(path.join(os.tmpdir(), 'fdl-outer-'));
   try {
-    assert.equal(spawnSync('git', ['-C', outer, 'init', '-q'], { encoding: 'utf8', timeout: 30000, env: childEnv() }).status, 0);
+    assert.equal(spawnSync('git', ['-C', outer, 'init', '-q'], { encoding: 'utf8', timeout: 30000, env: gitEnv(path.dirname(outer)) }).status, 0);
     const inner = path.join(outer, 'inner'); fs.mkdirSync(inner);
     fs.writeFileSync(path.join(inner, 'a.md'), '[x](https://ex.test/a)\n');
     const r = markdownToRead(inner);
@@ -507,7 +514,7 @@ test('checkFiles: a blob link to a missing file stays a finding: the contents AP
 // A badge image says nothing about
 // the repository. shields.io answers 200 even for a repository that does not exist (measured 2026-11-27), so a badge can only fail this check on transport,
 // and a slow badge host turned rooms red with nothing broken in them (CoalFace run 45917054673, CoalLedger 45924433003, this repo 44878552404). So an IMAGE
-// destination whose host gives no answer, a 5xx or a 429 is a WARNING that does not fail the run; an image that answers 4xx, and every link, still fail it.
+// destination whose host gives no answer, a 5xx, a 408 or a 429 is a WARNING that does not fail the run; an image that answers any other 4xx, and every link, still fail it.
 const timeoutsFor = (prefixes, table = {}) => async (url) => {
   const u = String(url);
   if (prefixes.some((h) => u.startsWith(h))) throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
@@ -515,7 +522,7 @@ const timeoutsFor = (prefixes, table = {}) => async (url) => {
   return { status, headers: { get: () => null }, body: null };
 };
 const BADGE = 'https://img.shields.io/github/v/tag/TheColliery/CoalLedger?label=version&color=blue';
-// Run 48290220503: a badge host answered HTTP 408 (Request Timeout) from its own side, and the run went red on an image. A 408 is the host's own
+// Run 48290220503 of TheColliery/.github: a badge host answered HTTP 408 (Request Timeout) from its own side, and the run went red on an image. A 408 is the host's own
 // timeout word, the same trouble as a no-answer timeout: it joins the one retry, and on an image after the retry it is a warning. On a link it is still a finding.
 // A fetch stub that answers the first `first` calls with the given status and every later call with `then`, and counts the calls.
 const sequenceFor = (first, then, n = 1) => {
@@ -554,6 +561,54 @@ test('checkFiles: an image that answers 404 is asked once and stays a finding; t
     assert.equal(r.findings.length, 1, `${status} is a finding`);
     assert.deepEqual(r.warnings, []);
   }
+});
+// What the 408 rule rules out, each held by a test: the pause before a 408's retry is the same one pause as before a 5xx's, a 408 is tolerated on an image and
+// never on a link, whichever host names it, a 408 does not open the REST fallback (that belongs to no answer and a 5xx), and a 429 is reported, never retried.
+test('checkFiles: the pause before a 408 is retried is one retryMs, the same as before a 5xx, and no longer', async () => {
+  for (const first of [408, 503]) {
+    const m = sequenceFor(first, 200);
+    const asked = [];
+    await checkFiles([{ name: 'R.md', text: `![b](${BADGE})\n` }], { fetchFn: m.fetchFn, retryMs: 7777, sleepFn: async (ms) => { asked.push(ms); } });
+    assert.deepEqual(asked, [7777], `${first}: one pause of retryMs before the one retry`);
+  }
+});
+test('checkFiles: with no sleepFn the retry still waits on a timer: a shorter one armed at the first fetch has fired by the second', async () => {
+  const m = sequenceFor(503, 200);
+  let shorter = false;
+  const atCall = [];
+  const fetchFn = (...args) => { if (!atCall.length) setTimeout(() => { shorter = true; }, 1); atCall.push(shorter); return m.fetchFn(...args); };
+  await checkFiles([{ name: 'R.md', text: `![b](${BADGE})\n` }], { fetchFn, retryMs: 20 });
+  assert.deepEqual(atCall, [false, true], 'the pause is a timer of retryMs, not a bare tick');
+});
+test('checkFiles: a 408 on a LINK is a finding whichever host names it, a badge host included; only an IMAGE of that host is a warning', async () => {
+  const m = sequenceFor(408, 408, 99);
+  const r = await checkFiles([{ name: 'R.md', text: `[b](${BADGE})\n` }], { fetchFn: m.fetchFn, retryMs: 0 });
+  assert.equal(r.findings.length, 1);
+  assert.match(r.findings[0].message, /^HTTP 408/);
+  assert.deepEqual(r.warnings, []);
+});
+test('checkFiles: a 408 from a github.com link does not open the REST fallback, which answers no answer and a 5xx only; a 504 on the same link still does', async () => {
+  let m = apiStub(() => 408, () => 200);
+  let r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
+  assert.deepEqual(m.calls.filter((c) => c.u.startsWith('https://api.github.com/')), [], 'the API was not asked');
+  assert.equal(r.findings.length, 1);
+  assert.match(r.findings[0].message, /^HTTP 408/);
+  m = apiStub(() => 504, () => 200);
+  r = await checkFiles(oneLink('https://github.com/TheColliery/CoalMine'), { fetchFn: m.fetchFn, retryMs: 0, token: 'fake-token' });
+  assert.equal(m.calls.filter((c) => c.u.startsWith('https://api.github.com/')).length, 1, 'a 5xx is still answered through the API');
+  assert.deepEqual(r.findings, []);
+});
+test('checkFiles: a 429 is asked once and never retried, an image of that host a warning and a link a finding (the header says so; a retry would hammer a host that asked for room)', async () => {
+  let m = sequenceFor(429, 200, 99);
+  let r = await checkFiles([{ name: 'R.md', text: `![b](${BADGE})\n` }], { fetchFn: m.fetchFn, retryMs: 0 });
+  assert.equal(m.calls, 1, 'an image 429 is asked once');
+  assert.deepEqual(r.findings, []);
+  assert.equal(r.warnings.length, 1);
+  m = sequenceFor(429, 200, 99);
+  r = await checkFiles([{ name: 'R.md', text: '[docs](https://docs.example.test/page)\n' }], { fetchFn: m.fetchFn, retryMs: 0 });
+  assert.equal(m.calls, 1, 'a link 429 is asked once');
+  assert.equal(r.findings.length, 1);
+  assert.match(r.findings[0].message, /rate limited/);
 });
 test('extractLinks: an image destination is marked as one, a link is not, a badge wrapped in a link gives both', () => {
   const ls = extractLinks(`[![version](${BADGE})](https://github.com/TheColliery/CoalLedger/releases)\n![plain](https://img.example.test/a.png)\n[page](https://docs.example.test/p)\n`);
@@ -604,7 +659,7 @@ test('CLI: an image warning is a WARN line, counted in the summary, and leaves t
     assert.match(l.stdout, /^FAIL .*SECURITY\.md:1: .*\/always-503: HTTP 503$/m);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
-// Only a host that times out, answers a 5xx or answers 429 makes an image a
+// Only a host that times out, answers a 5xx, answers 408 or answers 429 makes an image a
 // warning. A name that does not resolve, a refused connection or a bad certificate says the host is gone or broken, and the run fails on it.
 const failsWith = (code) => async () => { throw Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error(code), { code }) }); };
 test('checkFiles: an image whose host name does not resolve, refuses the connection or shows an expired certificate is a finding, never a warning', async () => {
