@@ -12,6 +12,8 @@ import { fileURLToPath } from 'node:url';
 const ROOM = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const HOOKS = path.join(ROOM, 'hooks');
 const DAY_MS = 24 * 3600 * 1000;
+// Codex caps a SessionEnd hook's timeout at 3 s: "SessionEnd and Interrupt use 1 second by default and support up to 3 seconds." (https://developers.openai.com/codex/hooks, read 2026-12-10). Claude Code: "Timeouts set on plugin-provided hooks don't raise the budget." (https://code.claude.com/docs/en/hooks, read 2026-12-10). The hook's work measured 747 ms at worst on the maintainer's box (n 12 per arm, both sweep bounds).
+const CODEX_SESSION_END_CAP_S = 3;
 const UID = typeof process.getuid === 'function' ? process.getuid() : undefined;
 const RUN_LIST_NAME = UID === undefined ? 'coalledger' : `coalledger-${UID}`;
 
@@ -40,9 +42,22 @@ function plant(file, agedMs = 0) {
   return file;
 }
 
-test('hooks.json registers the SessionEnd hook with the exact entry (no onFailure field, a 5 s timeout)', () => {
+test('hooks.json registers the SessionEnd hook with the exact entry (no onFailure field, a 3 s timeout, the Codex cap)', () => {
   const cfg = JSON.parse(fs.readFileSync(path.join(HOOKS, 'hooks.json'), 'utf8'));
-  assert.deepEqual(cfg.hooks.SessionEnd, [{ hooks: [{ type: 'command', command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/hooks/coalledger-session-end.js'], timeout: 5 }] }]);
+  assert.deepEqual(cfg.hooks.SessionEnd, [{ hooks: [{ type: 'command', command: 'node', args: ['${CLAUDE_PLUGIN_ROOT}/hooks/coalledger-session-end.js'], timeout: 3 }] }]);
+});
+
+test('every SessionEnd hook in both hooks files declares a timeout no larger than the Codex cap', () => {
+  for (const rel of [path.join(HOOKS, 'hooks.json'), path.join(ROOM, 'plugin', 'hooks', 'hooks.json')]) {
+    const cfg = JSON.parse(fs.readFileSync(rel, 'utf8'));
+    const hooks = ((cfg.hooks && cfg.hooks.SessionEnd) || []).flatMap((entry) => entry.hooks || []);
+    assert.ok(hooks.length >= 1, `${rel} holds at least one SessionEnd hook`);
+    for (const hook of hooks) {
+      if (hook.timeout === undefined) continue;
+      assert.equal(typeof hook.timeout, 'number', `${rel}: a SessionEnd timeout is a number`);
+      assert.ok(hook.timeout <= CODEX_SESSION_END_CAP_S, `${rel}: SessionEnd timeout ${hook.timeout} exceeds the Codex cap ${CODEX_SESSION_END_CAP_S}`);
+    }
+  }
 });
 
 test('SessionEnd removes THIS session\'s two markers; the Stop hook keeps the satisfier; other sessions, foreign files and young files remain; an old file of ours is swept', (t) => {
