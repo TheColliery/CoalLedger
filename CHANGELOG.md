@@ -2,6 +2,13 @@
 
 All notable changes to CoalLedger are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [SemVer](https://semver.org/) (the version lives in `.claude-plugin/plugin.json`).
 
+## [0.17.0-beta.31] - 2026-12-10
+
+the SessionEnd hook takes a 3 s limit, the cap Codex documents
+
+### Fixed
+- **Codex warned at startup about the SessionEnd cleanup hook's 5-second limit (`hooks/hooks.json` and its installed copy `plugin/hooks/hooks.json`, T-147).** Codex caps a `SessionEnd` hook at 3 seconds and clamped the 5 with a warning. The hook now declares 3 in both files. Codex's page says: "SessionEnd and Interrupt use 1 second by default and support up to 3 seconds." (developers.openai.com/codex/hooks, read 2026-12-10). Claude Code is unchanged: its page (code.claude.com/docs/en/hooks, read 2026-12-10) says "Timeouts set on plugin-provided hooks don't raise the budget." The worst measured run was 747 ms, on the maintainer's box, 2026-12-10 (12 runs per arm). Test: `scripts/lib/session-end.test.mjs`.
+
 ## [0.17.0-beta.30] - 2026-12-06
 
 the gate takes the clamp word whole; the receipt reads beta.29
