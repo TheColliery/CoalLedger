@@ -198,6 +198,8 @@ function gitBlob(file) {
   const header = Buffer.from(`blob ${bytes.length}${String.fromCodePoint(0)}`, 'utf8');
   return createHash('sha1').update(Buffer.concat([header, bytes])).digest('hex');
 }
+// project-root.cjs has CoalHearth's lib/project-root.js bytes under another extension, because the skill folders are
+// copied into users' projects, where a .js file under a "type": "module" package.json loads as an ES module. The pin is the CJS copy's own.
 test('the walk, its owner test and its stand-in carry the pinned git blob ids', () => {
   assert.equal(gitBlob(path.join(REPO, 'scripts', 'lib', 'project-root.cjs')), '4dadee89b4af21d5641769d3f355dc790b104814');
   assert.equal(gitBlob(path.join(REPO, 'scripts', 'lib', 'project-root-owner.test.js')), '7ac5bf07746bcb853018d7582077271ac247c7fc');
@@ -233,8 +235,8 @@ test('a .git above the start folder that is not yours is named in the NOT READ l
   assert.equal(lines.some((l) => l.includes('has a .git but could not be confirmed as yours')), true, JSON.stringify(lines));
 });
 
-// Home at the top folder of a disk, and a start folder on another drive: the notice names the top-folder wording only
-// when the start folder is outside home. Needs a second drive letter (Windows); skipped by name elsewhere.
+// Home is the top folder of the disk the sandbox sits on. A legacy config lies above the start folder, outside home,
+// and the notice must name the top-folder wording for it. The cell runs on every disk and never skips.
 test('a home at the top folder of its own disk is named in the notice wording', async (t) => {
   const { configNotices } = await import('./config-load.mjs');
   const { base } = sandbox(t);
@@ -290,7 +292,6 @@ test('configure.mjs writes under the start folder and leaves the folder above by
 // The doctrack hook with a .git above its temp folder, through the owner stand-in as a preload. The .git sits in
 // `base`, outside the temp folder, and the start folder is under it. Owned: the project is `base`, outside temp, so a scratch
 // doc is excluded. Not owned: the project is the start folder, under temp, so the doc is recorded.
-const STAND_IN = path.join(REPO, 'scripts', 'lib', 'owner-stand-in.cjs');
 function doctrackGitCell(t, script, owned) {
   const { base, home } = sandbox(t);
   mk(path.join(base, '.git'));
