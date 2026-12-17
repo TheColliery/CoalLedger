@@ -2,6 +2,21 @@
 
 All notable changes to CoalLedger are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [SemVer](https://semver.org/) (the version lives in `.claude-plugin/plugin.json`).
 
+## [0.17.0-beta.32] - 2026-12-17
+
+outside your home folder, only a folder you own marks the project
+
+### Security
+- **Outside your home folder, a folder above the one the session started in no longer decides the project folder or its settings unless it can be confirmed as yours.** Affected: from 0.1.0-beta.1 through 0.17.0-beta.31; fixed in 0.17.0-beta.32.
+  - Confirmed means you own both that folder and its `.git`. Windows reports no file owner to the tool, so on Windows no folder above the start folder counts.
+  - What to do: start the session in the repository's top folder.
+  - What changes for a session started lower down outside your home folder: the config above is not read, so the global config and the defaults apply (the canaries you turned off, the off switch, the language, the severity floor, `translationPairs`, `emDash`). The documentation reminder looks for `MEMORY.md` in the new project folder, and `scripts/configure.mjs` writes there.
+  - A config in the folder you opened is not read when a `.git` that counts sits above it.
+  - A folder with no `.git` yet: run `git init` in it (on Windows, also start the session in it).
+  - If your home folder is the top folder of a disk (`/`, a drive root such as `C:\`, or the top of a network share), every folder counts as outside it.
+  - At session start one line beginning `[CoalLedger] NOT READ:` names the folder no longer read and the project folder now used. It is silent when the conductor is off.
+  - Inside your home folder nothing changes; nothing is moved or deleted.
+
 ## [0.17.0-beta.31] - 2026-12-10
 
 the SessionEnd hook takes a 3 s limit, the cap Codex documents
