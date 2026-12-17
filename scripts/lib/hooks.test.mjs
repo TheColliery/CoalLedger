@@ -421,13 +421,14 @@ test('disjoint end-to-end: a session editing BOTH code and a doc — CL records 
 // same unit; the two root-finders must stay in step). The nested legacy is
 // spelled exactly like the GLOBAL config, and this walk is unbounded upward.
 // --------------------------------------------------------------------------
-test('UMB-133 tracker: the NESTED legacy roots the project — a scratch doc inside a real project whose tmp is nested under it is EXCLUDED', () => {
+test('UMB-133 tracker: outside home, the NESTED legacy alone does not root the project — its scratch doc is tracked (changed 2026-12-17: only a .git marks a project outside home)', () => {
   const { home, tmp, proj } = sandbox();
   try {
-    // A real project rooted ONLY by the nested legacy (no .git, no other config)
-    // whose os.tmpdir() sits inside it. With the marker the project root is
-    // `proj` (outside tmp -> the scratch doc is excluded); without it the walk
-    // finds nothing and falls back to the cwd, which is UNDER tmp -> tracked.
+    // A folder OUTSIDE home, marked ONLY by the nested legacy (no .git, no other
+    // config), whose os.tmpdir() sits inside it. Outside home the nested legacy
+    // no longer marks a project, so the walk finds nothing and falls back to the
+    // cwd, which is UNDER tmp: the doc is tracked, and the fallback is stated in
+    // the notice config-load prints. (Before 2026-12-17 this marker excluded it.)
     fs.rmSync(path.join(proj, '.coalledger.json'));
     fs.mkdirSync(path.join(proj, '.claude'), { recursive: true });
     fs.writeFileSync(path.join(proj, '.claude', '.coalledger.json'), '{}');
@@ -436,7 +437,7 @@ test('UMB-133 tracker: the NESTED legacy roots the project — a scratch doc ins
     fs.mkdirSync(work, { recursive: true });
     const r = runHook(TRACK, trackPayload('U1', path.join(work, 'README.md'), work), hookTmp, home, work);
     assertGraceful(r);
-    assert.strictEqual(fs.existsSync(path.join(hookTmp, 'coalledger-U1.docs')), false);
+    assert.strictEqual(fs.existsSync(path.join(hookTmp, 'coalledger-U1.docs')), true);
   } finally { clean(home, tmp, proj); }
 });
 

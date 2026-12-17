@@ -100,11 +100,11 @@ export const GENERATED = new Map([
   ]),
   // The two engines read `translationPairs` and `emDash` through the config cascade, so each skill copy
   // carries the cascade (config-load.mjs imports config-schema.mjs and jsonc.mjs), each copied from its one source.
-  ...['config-load.mjs', 'config-schema.mjs', 'jsonc.mjs'].map((f) => [
+  ...['config-load.mjs', 'config-schema.mjs', 'jsonc.mjs', 'project-root.cjs'].map((f) => [
     path.join(DOC_CONSISTENCY_ENGINE_DIR, f),
     path.join('scripts', 'lib', f),
   ]),
-  ...['config-load.mjs', 'config-schema.mjs', 'jsonc.mjs'].map((f) => [
+  ...['config-load.mjs', 'config-schema.mjs', 'jsonc.mjs', 'project-root.cjs'].map((f) => [
     path.join(DOC_QUALITY_ENGINE_DIR, f),
     path.join('scripts', 'lib', f),
   ]),
@@ -114,7 +114,7 @@ export const GENERATED = new Map([
     path.join('scripts', 'lib', f),
   ]),
   // 36a (T-134): doc-leak-gate.mjs imports repo-fs.mjs (the run list reader) and the config cascade, so each rides beside it in the skill folder.
-  ...['doc-leak-gate.mjs', 'repo-fs.mjs', 'config-load.mjs', 'config-schema.mjs', 'jsonc.mjs'].map((f) => [
+  ...['doc-leak-gate.mjs', 'repo-fs.mjs', 'config-load.mjs', 'config-schema.mjs', 'jsonc.mjs', 'project-root.cjs'].map((f) => [
     path.join(DOC_LEAK_ENGINE_DIR, f),
     path.join('scripts', 'lib', f),
   ]),
@@ -155,14 +155,14 @@ const isTest = (p) => /\.test\.[cm]?js$/.test(p);
 // agy-probe.mjs (order 29c) is the same kind of tool: only scripts/agy-validate.test.mjs imports it, to probe the agy CLI from the test.
 // 36a (T-134): doc-leak-gate.mjs is an engine a skill runs from its own GENERATED copy (the translation-pairs.mjs shape), so the
 // wholesale scripts/lib copy does not ship it.
-const BUILD_ONLY_LIB_NAMES = new Set(['desc-cap.mjs', 'claude-ai-trim.mjs', 'pointer-check.mjs', 'emdash.mjs', 'lang-mechanics.mjs', 'release-shape.mjs', 'asset-upload-mode.mjs', 'release-prune.mjs', 'secret-scan.mjs', 'test-plan.mjs', 'wave-run.mjs', 'stdout-sync.mjs', 'machine-reading.mjs', 'git-env-census.mjs', 'git-env-census.vectors.mjs', 'git-env-pins.mjs', 'front-door-links.mjs', 'agy-probe.mjs', 'translation-pairs.mjs', 'repo-standard.mjs', 'git-answer.mjs', 'doc-leak-gate.mjs']);
+const BUILD_ONLY_LIB_NAMES = new Set(['project-root.js', 'owner-stand-in.cjs', 'desc-cap.mjs', 'claude-ai-trim.mjs', 'pointer-check.mjs', 'emdash.mjs', 'lang-mechanics.mjs', 'release-shape.mjs', 'asset-upload-mode.mjs', 'release-prune.mjs', 'secret-scan.mjs', 'test-plan.mjs', 'wave-run.mjs', 'stdout-sync.mjs', 'machine-reading.mjs', 'git-env-census.mjs', 'git-env-census.vectors.mjs', 'git-env-pins.mjs', 'front-door-links.mjs', 'agy-probe.mjs', 'translation-pairs.mjs', 'repo-standard.mjs', 'git-answer.mjs', 'doc-leak-gate.mjs']);
 const isBuildOnlyLib = (p) => BUILD_ONLY_LIB_NAMES.has(path.basename(p));
 const isDistExcluded = (p) => isTest(p) || isBuildOnlyLib(p);
 
 // TEXT_EXTS grounded in what actually ships: every extension found under
 // DIST_ITEMS today. Non-text/unlisted extensions stay strict byte-compare —
 // the mechanism must not silently normalize a future binary asset.
-const TEXT_EXTS = new Set(['.js', '.json', '.md', '.mjs']);
+const TEXT_EXTS = new Set(['.js', '.cjs', '.json', '.md', '.mjs']);
 
 // Byte-compare two files, EOL-agnostic on TEXT_EXTS only (board #47's
 // `.gitattributes` eol=lf can still leave a stale core.autocrlf checkout with

@@ -3,15 +3,20 @@
 // project config now lives under an agent dir (namespace campaign #69+#39,
 // owner-designated 2026-08-08) — see `projectConfigPath`'s own header for
 // the full read order and the LEGACY root-dotfile fallback it still honors.
-// The project walk STOPS AT HOME (an upward config search that doesn't stop at
-// home once escaped a HOME-overridden test sandbox into the real global config)
-// and compares PHYSICAL paths on both sides (macOS /var -> /private/var symlink:
-// a lexical `dir === home` never matches and the walk escapes above home).
+// The project root is found by one walk, findMarkedRoot in project-root.cjs, which the hooks share.
+// The walk stops AT HOME (an upward config search that doesn't stop at home once escaped a
+// HOME-overridden test sandbox into the real global config), outside home only a `.git` marks a
+// project, and it compares PHYSICAL paths on both sides (macOS /var -> /private/var symlink: a
+// lexical `dir === home` never matches and the walk escapes above home).
 //
 // Pure + node built-ins only (fs, path, os).
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+// project-root.cjs is CommonJS on purpose: skill folders are copied into users' projects, and a
+// `.js` file there would load as an ES module under a `"type": "module"` package.json. A named
+// divergence from CoalHearth's lib/project-root.js, whose bytes are otherwise the same.
+import projectRoot from './project-root.cjs';
 import { parseJsonc } from './jsonc.mjs';
 import { CONFIG_SCHEMA, validateValue } from './config-schema.mjs';
 import { readRepoFileBounded, repoEntryKind, MAX_CONFIG_BYTES } from './repo-fs.mjs';
@@ -106,35 +111,27 @@ function isGlobalConfig(file, home) {
   return physicalFile(file) === physicalFile(globalConfigPath(home));
 }
 
-// Walk up from startDir looking for a project-root marker (`.git`, the LEGACY
-// `.coalledger.json`, the NESTED legacy `.claude/.coalledger.json`, or a
-// per-agent-dir config under AGENT_DIR_ORDER); NEVER walk above `home` — stop
-// there and fall back to startDir. The three agent-dir markers were added by
-// the namespace campaign alongside the legacy dotfile: a project configured
-// ONLY through the new shape (no `.git`, and — since it migrated — no root
-// `.coalledger.json` either) would otherwise match nothing and fall through to
-// the raw startDir fallback. The nested legacy (UMB-133) is a marker for the
-// identical reason: a project anchored only by it must still resolve its own
-// root, or the candidate that finds its config would never be walked. The
-// GLOBAL config is not a marker (`isGlobalConfig`). Adding a marker can only
-// make the walk stop LOWER — a narrower anchor — never higher; it never widens
-// the search past what `.git`/the legacy file already covers.
+// The project root for a start folder: findMarkedRoot in project-root.cjs. Inside home a marker
+// decides (`.git`, the LEGACY `.coalledger.json`, the NESTED legacy `.claude/.coalledger.json`, or a
+// per-agent-dir config under AGENT_DIR_ORDER); outside home only a `.git` does, and a `.git` above the
+// start folder only when the runner owns it. The walk never climbs above home, and a start folder with
+// no marker is the project itself. The three agent-dir markers were added by the namespace campaign
+// alongside the legacy dotfile: a project configured ONLY through the new shape would otherwise match
+// nothing. The nested legacy (UMB-133) is a marker for the identical reason. The GLOBAL config is not a
+// marker (`isGlobalConfig`).
 export function findProjectRoot(startDir = process.cwd(), home = os.homedir()) {
-  let dir = physicalDir(startDir);
-  const homeAbs = physicalDir(home);
-  while (true) {
-    const hasAgentConfig = AGENT_DIR_ORDER.some((d) => isFile(path.join(dir, d, 'coal', 'coalledger.json')));
-    const nested = path.join(dir, NESTED_LEGACY_REL);
-    // isFile first (F3): the realpath inside isGlobalConfig is paid only by a dir that HAS the file.
-    const hasNestedLegacy = isFile(nested) && !isGlobalConfig(nested, home);
-    // `.git` stays an EXISTENCE check — it is legitimately a directory; every
-    // CONFIG marker is a file check (F3, see isFile above).
-    if (fs.existsSync(path.join(dir, '.git')) || isFile(path.join(dir, '.coalledger.json')) || hasNestedLegacy || hasAgentConfig) return dir;
-    if (dir === homeAbs) return startDir;
-    const parent = path.dirname(dir);
-    if (parent === dir) return startDir; // filesystem root reached
-    dir = parent;
-  }
+  return projectRoot.findMarkedRoot(startDir, home, (dir) => hasProjectMarker(dir, home)) ?? startDir;
+}
+
+// The marker test inside home, unchanged from the walk this file used to run itself.
+function hasProjectMarker(dir, home) {
+  const hasAgentConfig = AGENT_DIR_ORDER.some((d) => isFile(path.join(dir, d, 'coal', 'coalledger.json')));
+  const nested = path.join(dir, NESTED_LEGACY_REL);
+  // isFile first (F3): the realpath inside isGlobalConfig is paid only by a dir that HAS the file.
+  const hasNestedLegacy = isFile(nested) && !isGlobalConfig(nested, home);
+  // `.git` stays an EXISTENCE check — it is legitimately a directory; every
+  // CONFIG marker is a file check (F3, see isFile above).
+  return fs.existsSync(path.join(dir, '.git')) || isFile(path.join(dir, '.coalledger.json')) || hasNestedLegacy || hasAgentConfig;
 }
 // Namespace campaign (#69+#39, owner-designated 2026-08-08). Per-project
 // config lives under an agent dir, never bare at the project root any more.
@@ -276,9 +273,41 @@ function classifyConfigRead(file, root) {
   return null;
 }
 
+// One line per notice: control characters and the two line separators become a space, and the text is
+// capped at 4,000 characters (code points, so a surrogate pair is never split). Built from code points,
+// never a typed escape.
+function oneLine(s) {
+  let o = '';
+  for (const ch of String(s)) {
+    const c = ch.codePointAt(0);
+    o += (c <= 0x1f || (c >= 0x7f && c <= 0x9f) || c === 0x2028 || c === 0x2029) ? ' ' : ch;
+  }
+  return Array.from(o).slice(0, 4000).join('');
+}
+
+// The one notice for a config that counted before and no longer does: a start folder outside home where
+// the old walk (any marker, no owner check) landed on a different folder than the project folder now.
+// Only a start folder outside home gets it; inside home the walk is unchanged, so nothing is said.
+function unreadProjectNotice(cwd, home, root) {
+  const homeP = physicalDir(home);
+  if (projectRoot.isInside(physicalDir(cwd), homeP)) return null;
+  const old = projectRoot.findMarkedRoot(cwd, home, (dir) => hasProjectMarker(dir, home), true);
+  if (!old || physicalDir(old) === physicalDir(root)) return null;
+  const topOfDisk = path.dirname(homeP) === homeP;
+  const outsideWording = topOfDisk
+    ? ' is not counted as inside your home folder, which is the top folder of the disk'
+    : ' is outside your home folder';
+  const text = fs.existsSync(path.join(old, '.git'))
+    ? `NOT READ: ${old} has a .git but could not be confirmed as yours, so no config is read from it; the project folder is now ${root}. If ${old} is your project, start the session in it.`
+    : `NOT READ: ${old}${outsideWording}, so a config file there no longer marks the project; the project folder is now ${root}. If ${old} is your project, run git init in it and start the session there: its config then counts again. Otherwise put the config at ${ownDirDefault(root)}.`;
+  return oneLine(`[CoalLedger] ${text}`);
+}
+
 export function configNotices(cwd = process.cwd(), home = os.homedir()) {
   const root = findProjectRoot(cwd, home);
   const out = [];
+  const unread = unreadProjectNotice(cwd, home, root);
+  if (unread) out.push(unread);
   const candidates = candidatesForRoot(root, home);
   const won = candidates.findIndex((c) => projectIsFile(c, root)); // F3: same predicate the candidate walk uses, or the two disagree
   if (won >= AGENT_DIR_ORDER.length) {

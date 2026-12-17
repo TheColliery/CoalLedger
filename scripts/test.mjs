@@ -17,6 +17,8 @@ const TESTS = [
   'scripts/lib/test-plan.test.mjs',
   'scripts/lib/config-schema.test.mjs',
   'scripts/lib/config-load.test.mjs',
+  'scripts/lib/project-root-room.test.mjs',
+  'scripts/lib/project-root-owner.test.js',
   'scripts/lib/md-ast.test.mjs',
   'scripts/lib/md-checks.test.mjs',
   'scripts/lib/md-nesting.test.mjs',

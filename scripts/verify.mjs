@@ -23,7 +23,7 @@ const fail = (m) => { console.log(`  FAIL ${m}`); fails++; };
 
 const LIBS = [
   'md-ast.mjs', 'md-checks.mjs',
-  'config-schema.mjs', 'config-load.mjs', 'jsonc.mjs',
+  'config-schema.mjs', 'config-load.mjs', 'jsonc.mjs', 'project-root.cjs',
   'desc-cap.mjs', 'claude-ai-trim.mjs', // board #40
 ];
 
