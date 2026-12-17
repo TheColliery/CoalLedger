@@ -4,18 +4,19 @@ All notable changes to CoalLedger are documented here. Format: [Keep a Changelog
 
 ## [0.17.0-beta.32] - 2026-12-17
 
-outside your home folder, only a folder you own marks the project
+outside your home folder, a folder above the session counts only when it is yours
 
 ### Security
 - **Outside your home folder, a folder above the one the session started in no longer decides the project folder or its settings unless it can be confirmed as yours.** Affected: from 0.1.0-beta.1 through 0.17.0-beta.31; fixed in 0.17.0-beta.32.
   - Confirmed means you own both that folder and its `.git`. Windows reports no file owner to the tool, so on Windows no folder above the start folder counts.
   - What to do: start the session in the repository's top folder.
-  - What changes for a session started lower down outside your home folder: the config above is not read, so the global config and the defaults apply (the canaries you turned off, the off switch, the language, the severity floor, `translationPairs`, `emDash`). The documentation reminder looks for `MEMORY.md` in the new project folder, and `scripts/configure.mjs` writes there.
+  - What changes for a session started lower down outside your home folder: the config above is not read unless that folder counts as yours (on macOS and Linux, a folder above that you own, with a `.git` you own, still counts, and its config is still read), so the global config and the defaults apply (the canaries you turned off, the off switch, the language, the severity floor, `translationPairs`, `emDash`). The documentation reminder looks for `MEMORY.md` in the new project folder, and `scripts/configure.mjs` writes there.
   - A config in the folder you opened is not read when a `.git` that counts sits above it.
   - A folder with no `.git` yet: run `git init` in it (on Windows, also start the session in it).
   - If your home folder is the top folder of a disk (`/`, a drive root such as `C:\`, or the top of a network share), every folder counts as outside it.
   - At session start one line beginning `[CoalLedger] NOT READ:` names the folder no longer read and the project folder now used. It is silent when the conductor is off.
-  - Inside your home folder nothing changes; nothing is moved or deleted.
+  - Inside your home folder nothing changes, and a folder in your home that is a link to another place counts by where it really is; nothing is moved or deleted.
+  - Installed files that changed: `scripts/lib/config-load.mjs`, `hooks/coalledger-doctrack.js`, and `config-load.mjs` in the three skill copies under `skills/doc-consistency/lib/`, `skills/doc-quality/lib/` and `skills/doc-leak/lib/`. The new file `scripts/lib/project-root.cjs` is installed beside them, in the same four places. The tests that hold this, not installed: `scripts/lib/project-root-room.test.mjs` and `scripts/lib/project-root-owner.test.js`.
 
 ## [0.17.0-beta.31] - 2026-12-10
 

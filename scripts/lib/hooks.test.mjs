@@ -419,9 +419,9 @@ test('disjoint end-to-end: a session editing BOTH code and a doc — CL records 
 // UMB-133 — the tracker's project-root marker set gained the NESTED legacy
 // `.claude/.coalledger.json` (config-load.mjs findProjectRoot gained it in the
 // same unit; the two root-finders must stay in step). The nested legacy is
-// spelled exactly like the GLOBAL config, and this walk is unbounded upward.
+// spelled exactly like the GLOBAL config. The walk stops at home; outside home only a .git marks.
 // --------------------------------------------------------------------------
-test('UMB-133 tracker: outside home, the NESTED legacy alone does not root the project — its scratch doc is tracked (changed 2026-12-17: only a .git marks a project outside home)', () => {
+test('UMB-133 tracker: outside home, the NESTED legacy alone does not root the project — its scratch doc is tracked', () => {
   const { home, tmp, proj } = sandbox();
   try {
     // A folder OUTSIDE home, marked ONLY by the nested legacy (no .git, no other
@@ -441,12 +441,9 @@ test('UMB-133 tracker: outside home, the NESTED legacy alone does not root the p
   } finally { clean(home, tmp, proj); }
 });
 
-// The GLOBAL config guard. Skipped VISIBLY when the machine itself has a
-// foreign `.claude/.coalledger.json` above the temp dir (a developer's real
-// global on Windows, where %TEMP% is under the real home): the walk is
-// unbounded upward, so that file is an ancestor marker no sandbox can hide, and
-// the probe below decides skippability by the CAPABILITY, never by platform.
-test('UMB-133 tracker: the GLOBAL config is NOT a root marker — a tmp-rooted project under home is still tracked', (t) => {
+// The GLOBAL config guard. The walk stops at home, so a foreign `.claude/.coalledger.json` above home (a
+// developer's real global on Windows, where %TEMP% is under the real home) is never read; no skip is needed.
+test('UMB-133 tracker: the GLOBAL config is NOT a root marker — a tmp-rooted project under home is still tracked', () => {
   const { home, tmp, proj } = sandbox();
   try {
     const globalCfg = path.join(home, '.claude', '.coalledger.json');
@@ -455,14 +452,6 @@ test('UMB-133 tracker: the GLOBAL config is NOT a root marker — a tmp-rooted p
     const hookTmp = path.join(home, 'tmpdir'); // the hook's tmp lives UNDER home (Windows: %TEMP% is)
     const work = path.join(hookTmp, 'work');
     fs.mkdirSync(work, { recursive: true });
-    for (let d = path.dirname(work); ; d = path.dirname(d)) {
-      const f = path.join(d, '.claude', '.coalledger.json');
-      if (fs.existsSync(f) && path.resolve(f) !== path.resolve(globalCfg)) {
-        t.skip(`a foreign ${f} sits above the temp dir — it is an ancestor marker no sandbox can hide`);
-        return;
-      }
-      if (path.dirname(d) === d) break;
-    }
     const r = runHook(TRACK, trackPayload('U2', path.join(work, 'README.md'), work), hookTmp, home, work);
     assertGraceful(r);
     // Unguarded, the walk resolves the "project root" to HOME (outside tmp) and excludes this doc.

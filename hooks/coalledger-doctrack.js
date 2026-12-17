@@ -55,17 +55,27 @@ function extractEditedPath(input) {
 // Never record a file living under the hook's own os.tmpdir() — throwaway
 // lab/scratch (the session scratchpad, a one-shot harness) never ships as a doc
 // (the exact dogfood miss CoalMine closed in v3.12.2). Scan-SCOPE exclude, not a
-// security boundary: a lexical resolve-and-contain is correct (a missed
-// symlinked-temp edge just means the file gets tracked — harmless), no
-// realpath/fail-closed needed. Boundary-safe (a trailing sep so "<tmp>X" never
-// matches "<tmp>"); case-insensitive on win32.
+// security boundary. The check compares paths both ways, lexically and physically, so a temp folder reached through
+// a link is handled. A missed match only means the file gets tracked (harmless). It runs on every edit and makes two
+// realpath calls each time. Boundary-safe (a trailing sep so "<tmp>X" never matches "<tmp>"); case-insensitive on win32.
 function isUnderTmpdir(absPath) {
-  // Both sides physical (the project root is now a physical path, and macOS /var is /private/var).
-  const tmp = physicalFile(os.tmpdir());
-  let p = physicalFile(absPath);
-  let t = tmp;
-  if (process.platform === 'win32') { p = p.toLowerCase(); t = t.toLowerCase(); }
-  return p === t || p.startsWith(t + path.sep);
+  // Both sides resolve to the real place of the path: the real path of the deepest folder that exists, with the rest
+  // appended (physicalDeep). A file that does not exist yet still resolves under its real folder, so a temp folder reached
+  // through a link matches its contents on both sides.
+  return underFolder(physicalDeep(absPath), physicalDeep(os.tmpdir()));
+}
+// The realpath of the deepest folder that exists, with the rest appended: a file that is gone keeps its folder's real place.
+function physicalDeep(p) {
+  const full = path.resolve(p);
+  for (let dir = full; ; dir = path.dirname(dir)) {
+    try { return path.join(fs.realpathSync.native(dir), path.relative(dir, full)); } catch { if (path.dirname(dir) === dir) return full; }
+  }
+}
+function underFolder(p, folder) {
+  let a = p;
+  let b = folder;
+  if (process.platform === 'win32') { a = a.toLowerCase(); b = b.toLowerCase(); }
+  return a === b || a.startsWith(b + path.sep);
 }
 
 // board CWK-054/MED-1: isUnderTmpdir(file) alone tests the PATH, not whether
@@ -85,8 +95,8 @@ function isUnderTmpdir(absPath) {
 //
 // The root comes from the walk config-load.mjs uses (findMarkedRoot in project-root.cjs), so the two
 // agree. That walk stops at home; outside home a `.git` alone marks a project. This hook runs the walk
-// only once isUnderTmpdir(file) is true (the short-circuit above), so an ordinary edit outside tmp
-// pays nothing.
+// only once isUnderTmpdir(file) is true (the short-circuit above). isUnderTmpdir itself runs on every edit,
+// so an edit outside tmp pays two realpath calls and no walk.
 // The nested legacy `.claude/.coalledger.json` is spelled like the GLOBAL config, so markerHere
 // compares it with isGlobalConfigFile. Without that, a tmp project with no other marker would take
 // HOME for its root. Config markers are FILE checks; `.git` stays an existence check (a directory).
@@ -132,7 +142,7 @@ function markerHere(dir) {
 }
 function findProjectRootLocal(startDir) {
   // project-root.cjs is CommonJS, so this hook can require() it. The copy in a skill folder is
-  // CommonJS too, which is why it ends in .cjs (see its header on CoalHearth's lib/project-root.js).
+  // CommonJS too, which is why it ends in .cjs.
   const projectRoot = require('../scripts/lib/project-root.cjs');
   return projectRoot.findMarkedRoot(startDir, os.homedir(), markerHere) ?? path.resolve(startDir);
 }

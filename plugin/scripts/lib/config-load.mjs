@@ -73,9 +73,9 @@ function physicalFile(p) {
 // SCOPE, stated: this closes the directory case for the candidate walk
 // (`projectConfigPath`), the near-miss probe (`configNotices`) and this file's
 // CONFIG root markers. `.git` deliberately keeps a bare `existsSync` — it IS a
-// directory. `hooks/coalledger-doctrack.js` carries the room's other root
-// walk and gets the same split in the same unit, so the two finders cannot
-// disagree about whether a directory anchors a project.
+// directory. `hooks/coalledger-doctrack.js` runs the same walk (project-root.cjs)
+// with its own marker test, which makes the same file-or-directory split, so the
+// two finders cannot disagree about whether a directory anchors a project.
 function isFile(p) {
   try { return fs.statSync(p).isFile(); } catch { return false; }
 }
@@ -300,7 +300,7 @@ function unreadProjectNotice(cwd, home, root) {
   const text = fs.existsSync(path.join(old, '.git'))
     ? `NOT READ: ${old} has a .git but could not be confirmed as yours, so no config is read from it; the project folder is now ${root}. If ${old} is your project, start the session in it.`
     : `NOT READ: ${old}${outsideWording}, so a config file there no longer marks the project; the project folder is now ${root}. If ${old} is your project, run git init in it and start the session there: its config then counts again. Otherwise put the config at ${ownDirDefault(root)}.`;
-  return oneLine(`[CoalLedger] ${text}`);
+  return `[CoalLedger] ${text}`;
 }
 
 export function configNotices(cwd = process.cwd(), home = os.homedir()) {
@@ -365,7 +365,7 @@ export function configNotices(cwd = process.cwd(), home = os.homedir()) {
     // a directory that happens to be named `coalledger.json` is not that.
     if (projectIsFile(p, root) && !isGlobalConfig(p, home)) out.push(`[CoalLedger] IGNORED: ${p} is not a config path; canonical = ${CANONICAL_REL}`);
   }
-  return out;
+  return out.map(oneLine);
 }
 
 // CWK-137 — bounded, kind-gated read on a REPO-DERIVED path: this room runs wherever a
