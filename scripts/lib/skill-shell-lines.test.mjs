@@ -289,6 +289,8 @@ test('each built script that takes arguments prints its commands in the form the
     const real = fs.realpathSync.native(file);
     for (const args of [[], ['--help'], ['--no-such-flag'], ['--list', '--root=x']]) {
       const run = spawnSync(process.execPath, [file, ...args], { cwd: proj, env, input: '', timeout: 20000, maxBuffer: 1 << 22, encoding: 'utf8' });
+      assert.equal(run.error, undefined);
+      assert.equal(run.signal, null);
       const out = `${run.stdout || ''}\n${run.stderr || ''}`;
       for (const line of out.split(/\r?\n/)) {
         if (!/\bnode /.test(line)) continue;

@@ -11,8 +11,8 @@ A security fix: update now, on every system
 - Update the installed plugin. If you also run a script from a clone of this repository, update the clone too.
 
 ### Changed
-- The config script prints its usage and its examples as commands you can copy as they stand.
-- A check that is started without what it needs prints its usage line as a command you can copy as it stands.
+- The config script prints examples you can copy as they stand.
+- A check that is started without what it needs prints a clearer usage line.
 - When an old config is moved, the command for committing the old file's removal works in every shell and in a folder whose name holds a space. Run it in the project folder.
 
 ## [0.17.0-beta.33] - 2026-12-25
