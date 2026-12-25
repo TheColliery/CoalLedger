@@ -276,7 +276,8 @@ test('a git-tracked legacy file gets the tracked line: commit its removal; the b
   const r = runConfigure(sb, null);
   assert.equal(r.error, undefined, `the child did not run: ${r.error && r.error.message}`);
   assert.equal(r.status, 0, `configure exited ${r.status}:\n${r.stdout}\n${r.stderr}`);
-  assert.ok(lines(r).includes(`${sb.legacy} is tracked by git: commit its removal (git add -A -- ${sb.legacy}). ${sb.bak} is untracked and yours to keep or delete.`), `the tracked line is not as the form states:\n${r.stdout}\n${r.stderr}`);
+  // T-168 (65s1): configure asks git nothing now; the commit line is printed after every successful migration, in the form it states.
+  assert.ok(lines(r).includes(`If git tracks ${sb.legacy}, commit its removal (git add -A -- ${sb.legacy}). ${sb.bak} is yours to keep or delete.`), `the commit line is not as the form states:\n${r.stdout}\n${r.stderr}`);
 });
 
 // 29np (BB-533, main's ruling 6 on card c195): a read-only legacy file is still moved to <legacy>.bak, and the one success
@@ -311,4 +312,55 @@ test('a writable legacy file: the success line does not say read-only', (t) => {
   assert.ok(cfg, 'the new config file was not written');
   const judged = line.split(sb.bak).join('').split(cfg).join('');
   assert.ok(!/read-only/i.test(judged), `the success line of a writable legacy says read-only:\n${line}`);
+});
+
+// 65s1-code3: a migration starts no other program. The recorder (--import) wraps the seven child_process starters and
+// writes one line per start; the control proves it sees a start made through a named import.
+function recorder(root) {
+  const file = path.join(root, 'recorder.mjs');
+  const log = path.join(root, 'starts.jsonl');
+  fs.writeFileSync(file, [
+    "import cp from 'node:child_process';",
+    "import fs from 'node:fs';",
+    "import { syncBuiltinESMExports } from 'node:module';",
+    `const log = ${JSON.stringify(log)};`,
+    "for (const name of ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']) {",
+    "  const orig = cp[name];",
+    "  cp[name] = function (...args) {",
+    "    fs.appendFileSync(log, JSON.stringify(String(args[0])) + '\\n');",
+    "    return orig.apply(this, args);",
+    "  };",
+    "}",
+    "syncBuiltinESMExports();",
+    "",
+  ].join('\n'));
+  return { file, starts: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').filter(Boolean) : []) };
+}
+
+for (const shape of ['root', 'nested']) {
+  test(`a migration starts no other program (${shape} legacy): the commit line follows the Migrated line, once`, (t) => {
+    const sb = sandbox(t);
+    const legacy = shape === 'root' ? sb.legacy : path.join(sb.proj, '.claude', '.coalledger.json');
+    if (shape === 'nested') fs.renameSync(sb.legacy, legacy);
+    const rec = recorder(sb.root);
+    const r = runConfigure(sb, rec.file);
+    assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+    assert.deepEqual(rec.starts(), []);
+    const out = r.stdout.split(/\r?\n/);
+    const i = out.findIndex((l) => l.startsWith('Migrated the project config to'));
+    assert.ok(i >= 0, r.stdout);
+    const commit = `If git tracks ${legacy}, commit its removal (git add -A -- ${legacy}). ${legacy}.bak is yours to keep or delete.`;
+    assert.equal(out[i + 1], commit, r.stdout);
+    assert.equal(out.filter((l) => l === commit).length, 1, r.stdout);
+  });
+}
+
+test('control: the recorder sees one program started through a named import', (t) => {
+  const sb = sandbox(t);
+  const rec = recorder(sb.root);
+  const control = path.join(sb.root, 'control.mjs');
+  fs.writeFileSync(control, "import { spawnSync } from 'node:child_process';\nspawnSync(process.execPath, ['-v']);\n");
+  const r = spawnSync(process.execPath, ['--import', pathToFileURL(rec.file).href, control], { encoding: 'utf8', timeout: 60000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(rec.starts().length, 1);
 });

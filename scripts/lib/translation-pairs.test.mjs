@@ -7,8 +7,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { clampedRead } from './config-schema.mjs';
+import * as engine from './translation-pairs.mjs';
 import { gitEnv } from './git-env.mjs';
 import { SANDBOX_ENV } from '../test-sandbox.mjs';
 
@@ -250,4 +251,165 @@ test('LOW 2 (b): a FOLDER source says a folder in its reason, never a link', (t)
   assert.deepEqual(f.map((x) => x.check), ['pair-source-missing']);
   assert.match(f[0].reason, /a folder/, f[0].reason);
   assert.doesNotMatch(f[0].reason, /link rule/, f[0].reason);
+});
+
+// --- 65s1 (a): the engine reads the head itself and asks git from its own repository ---------------------------------
+// The counterpart committed first (T_OLD), the source after it (T_NEW): an older counterpart is the finding that carries both dates.
+function olderCounterpart(t) {
+  const d = repo(t);
+  commit(d, T_OLD, { 'b.md': 'counterpart\n' });
+  commit(d, T_NEW, { 'a.md': 'source\n' });
+  const head = execFileSync('git', [...ID, 'rev-parse', 'HEAD'], { cwd: d, env: fixtureGitEnv(d), encoding: 'utf8' }).trim();
+  return { d, head };
+}
+const headRef = (d) => fs.readFileSync(path.join(d, '.git', 'HEAD'), 'utf8').replace(/^ref: /, '').trim();
+
+test('a head on a branch with a loose ref is dated: an older counterpart is reported with both dates', (t) => {
+  const { d } = olderCounterpart(t);
+  const [f] = engine.checkTranslationPairs(d, ['a.md=b.md']);
+  assert.equal(f.check, 'translation-older');
+  assert.equal(Date.parse(f.sourceDate), Date.parse(T_NEW));
+  assert.equal(Date.parse(f.counterpartDate), Date.parse(T_OLD));
+});
+
+test('a branch whose only ref is in packed-refs is dated the same way', (t) => {
+  const { d, head } = olderCounterpart(t);
+  const ref = headRef(d);
+  fs.rmSync(path.join(d, '.git', ...ref.split('/')));
+  fs.writeFileSync(path.join(d, '.git', 'packed-refs'), `${head} ${ref}\n`);
+  const [f] = engine.checkTranslationPairs(d, ['a.md=b.md']);
+  assert.equal(f.check, 'translation-older');
+});
+
+test('a detached head is dated from the id it holds', (t) => {
+  const { d, head } = olderCounterpart(t);
+  fs.writeFileSync(path.join(d, '.git', 'HEAD'), `${head}\n`);
+  const [f] = engine.checkTranslationPairs(d, ['a.md=b.md']);
+  assert.equal(f.check, 'translation-older');
+});
+
+// Each cell mutates a fresh repository into one shape the reader refuses. Every one is undated, never older.
+const UNDATED_CELLS = [
+  ['.git is a file', (d) => { fs.renameSync(path.join(d, '.git'), path.join(d, 'moved-git')); fs.writeFileSync(path.join(d, '.git'), 'gitdir: moved-git\n'); }],
+  ['commondir is present', (d) => fs.writeFileSync(path.join(d, '.git', 'commondir'), '.\n')],
+  ['shallow is present', (d) => fs.writeFileSync(path.join(d, '.git', 'shallow'), `${'a'.repeat(40)}\n`)],
+  ['alternates is present', (d) => { fs.mkdirSync(path.join(d, '.git', 'objects', 'info'), { recursive: true }); fs.writeFileSync(path.join(d, '.git', 'objects', 'info', 'alternates'), '/nowhere\n'); }],
+  ['HEAD is a 64-hex id', (d) => fs.writeFileSync(path.join(d, '.git', 'HEAD'), `${'a'.repeat(64)}\n`)],
+  ['HEAD names a branch that does not exist', (d) => fs.writeFileSync(path.join(d, '.git', 'HEAD'), 'ref: refs/heads/no-such-branch\n')],
+  ['HEAD names an odd ref', (d) => fs.writeFileSync(path.join(d, '.git', 'HEAD'), 'ref: refs/heads/a..b\n')],
+  ['HEAD is a short id', (d) => fs.writeFileSync(path.join(d, '.git', 'HEAD'), `${fs.readFileSync(path.join(d, '.git', ...headRef(d).split('/')), 'utf8').slice(0, 12)}\n`)],
+  ['HEAD names a dotted branch', (d) => { fs.copyFileSync(path.join(d, '.git', ...headRef(d).split('/')), path.join(d, '.git', 'refs', 'heads', '.x')); fs.writeFileSync(path.join(d, '.git', 'HEAD'), 'ref: refs/heads/.x\n'); }],
+];
+for (const [label, mutate] of UNDATED_CELLS) {
+  test(`undated, never older: ${label}`, (t) => {
+    const { d } = olderCounterpart(t);
+    mutate(d);
+    const [f] = engine.checkTranslationPairs(d, ['a.md=b.md']);
+    assert.equal(f.check, 'translation-undated');
+    assert.match(f.reason, /undated/);
+  });
+}
+
+test('the engine leaves no coalledger-git- folder in the temp folder after a run', (t) => {
+  const { d } = olderCounterpart(t);
+  const tmp = fixture(t);
+  const r = spawnSync(process.execPath, [CLI, `--root=${d}`, '--pair=a.md=b.md', '--json'], {
+    env: { ...process.env, HOME: SANDBOX_ENV.HOME, USERPROFILE: SANDBOX_ENV.USERPROFILE, TMP: tmp, TEMP: tmp, TMPDIR: tmp }, encoding: 'utf8',
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(JSON.parse(r.stdout).findings[0].check, 'translation-older');
+  assert.deepEqual(fs.readdirSync(tmp).filter((n) => n.startsWith('coalledger-git-')), []);
+});
+
+test('findGit answers null when PATH names nothing it accepts (case 1)', (t) => {
+  const d = olderCounterpart(t).d;
+  const name = process.platform === 'win32' ? 'git.exe' : 'git';
+  fs.writeFileSync(path.join(d, name), process.platform === 'win32' ? '' : '#!/bin/sh\nexit 1\n');
+  if (process.platform !== 'win32') fs.chmodSync(path.join(d, name), 0o755);
+  assert.equal(engine.findGit(d, { PATH: d }), null);
+});
+
+for (const [label, shape] of [
+  ['case 2', (d, link) => { fs.symlinkSync(d, link, 'junction'); return [link, path.join(d, 'bin')]; }],
+  ['case 3', (d, link) => { fs.symlinkSync(path.join(d, 'bin'), link, 'junction'); return [d, link]; }],
+]) {
+  test(`findGit answers null when PATH names nothing it accepts (${label})`, (t) => {
+    const d = fixture(t);
+    const link = path.join(fixture(t), 'link');
+    fs.mkdirSync(path.join(d, 'bin'));
+    fs.writeFileSync(path.join(d, 'bin', process.platform === 'win32' ? 'git.exe' : 'git'), '', { mode: 0o755 });
+    let pair;
+    try { pair = shape(d, link); } catch (e) { t.skip(`this volume cannot make a folder link (${e.code})`); return; }
+    const [root, entry] = pair;
+    assert.equal(engine.findGit(root, { PATH: entry }), null);
+  });
+}
+
+// --- 65s1-code2 point 4: the programs the check starts, and a project settings file that cannot be parsed ---------------
+const START_RECORDER = [
+  "import cp from 'node:child_process';",
+  "import fs from 'node:fs';",
+  "import { syncBuiltinESMExports } from 'node:module';",
+  "const log = process.env.LEDGER_TEST_START_LOG;",
+  "for (const name of ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']) {",
+  "  const orig = cp[name];",
+  "  cp[name] = function (...args) {",
+  "    const opts = args.find((a, i) => i > 0 && a && typeof a === 'object' && !Array.isArray(a)) || {};",
+  "    fs.appendFileSync(log, JSON.stringify({ file: String(args[0]), cwd: opts.cwd ?? null }) + '\\n');",
+  "    return orig.apply(this, args);",
+  "  };",
+  "}",
+  "syncBuiltinESMExports();",
+  "",
+].join('\n');
+
+test('every program the check starts is an absolute path outside the project, with a working folder outside it', (t) => {
+  const { d } = olderCounterpart(t);
+  const rec = fixture(t);
+  const tmp = fixture(t);
+  const recorder = path.join(rec, 'recorder.mjs');
+  const log = path.join(rec, 'starts.jsonl');
+  fs.writeFileSync(recorder, START_RECORDER);
+  const r = spawnSync(process.execPath, ['--import', pathToFileURL(recorder).href, CLI, `--root=${d}`, '--pair=a.md=b.md', '--json'], {
+    env: { ...process.env, HOME: SANDBOX_ENV.HOME, USERPROFILE: SANDBOX_ENV.USERPROFILE, TMP: tmp, TEMP: tmp, TMPDIR: tmp, LEDGER_TEST_START_LOG: log }, encoding: 'utf8',
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(JSON.parse(r.stdout).findings[0].check, 'translation-older');
+  const starts = fs.readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+  assert.ok(starts.length >= 1, 'the recorder saw at least one program start');
+  const projectReal = fs.realpathSync.native(d);
+  const under = (p) => { const rel = path.relative(projectReal, p); return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)); };
+  for (const s of starts) {
+    assert.ok(path.isAbsolute(s.file), `a program is named by an absolute path: ${s.file}`);
+    assert.equal(under(fs.realpathSync.native(s.file)), false, `a program outside the project: ${s.file}`);
+    assert.ok(s.cwd, 'a working folder is set for each program start');
+    const cwdReal = path.join(fs.realpathSync.native(path.dirname(s.cwd)), path.basename(s.cwd));
+    assert.equal(under(cwdReal), false, `a working folder outside the project: ${s.cwd}`);
+  }
+});
+
+test('a project whose settings file cannot be parsed still has its dates', (t) => {
+  const { d } = olderCounterpart(t);
+  fs.appendFileSync(path.join(d, '.git', 'config'), 'this is plain words, not a settings file\n');
+  const [f] = engine.checkTranslationPairs(d, ['a.md=b.md']);
+  assert.equal(f.check, 'translation-older');
+  assert.equal(Date.parse(f.sourceDate), Date.parse(T_NEW));
+});
+
+test('a leftover temp folder does not cost the findings', (t) => {
+  const { d } = olderCounterpart(t);
+  const tmp = fixture(t);
+  const saved = ['TMP', 'TEMP', 'TMPDIR'].map((k) => [k, process.env[k]]);
+  t.after(() => { for (const [k, v] of saved) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
+  for (const [k] of saved) process.env[k] = tmp;
+  const realRm = fs.rmSync;
+  const leftovers = () => (fs.existsSync(tmp) ? fs.readdirSync(tmp).filter((n) => n.startsWith('coalledger-git-')) : []);
+  t.after(() => { for (const n of leftovers()) realRm(path.join(tmp, n), { recursive: true, force: true }); });
+  t.mock.method(fs, 'rmSync', (target, options) => {
+    if (path.basename(String(target)).startsWith('coalledger-git-')) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+    return realRm(target, options);
+  });
+  const [f] = engine.checkTranslationPairs(d, ['a.md=b.md']);
+  assert.equal(f.check, 'translation-older');
+  assert.equal(leftovers().length, 1);
 });

@@ -2,6 +2,20 @@
 
 All notable changes to CoalLedger are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [SemVer](https://semver.org/) (the version lives in `.claude-plugin/plugin.json`).
 
+## [0.17.0-beta.33] - 2026-12-25
+
+A security fix: update now, on every system
+
+### Security
+- This release addresses 4 security faults. Update now, on every system. We know of no use of them.
+- If you run a script from a clone of this repository, update the clone too: updating the installed plugin does not change it.
+
+### Changed
+- A translation pair can now be reported as undated in a project where it had a date before (for example a linked worktree, a submodule or a shallow clone). Compare the two files by hand then.
+- A settings file that is not valid UTF-8 is refused by name: nothing is written and the run exits 1. Save the file as UTF-8 and run again.
+- When an old config is moved, the run says how to commit the old file's removal if git tracks it.
+- The update command now saves the update mode in your global settings file with the agent's edit tool.
+
 ## [0.17.0-beta.32] - 2026-12-17
 
 outside your home folder, a folder above the session counts only when it is yours

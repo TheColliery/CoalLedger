@@ -45,24 +45,6 @@ import { CONFIG_SCHEMA, validateValue } from './lib/config-schema.mjs';
 import { parseJsonc } from './lib/jsonc.mjs';
 import { findProjectRoot, projectConfigPath, ownDirDefault, globalConfigPath } from './lib/config-load.mjs';
 import { readRepoFileBounded, readRepoFileOutcome, readOnlyRefusal, writeRepoFile, mkdirRepoParents, RepoWriteRefused, MAX_CONFIG_BYTES } from './lib/repo-fs.mjs';
-import { spawnSync } from 'child_process';
-import { gitEnv } from './lib/git-env.mjs';
-import { trackedState } from './lib/git-answer.mjs';
-
-// BB-533 (29mh, the form of CoalFace 3552d9f): whether git's index tracks the legacy file. GIT_* is stripped from the child
-// environment and the probe has a timeout. No git on the machine means not tracked, and the tracked line is then absent.
-// 31a U2 (class i): a probe that hit its timeout did not answer, so the result is 'unknown' and the caller says so.
-const TRACKED_PROBE_TIMEOUT_MS = 10000;
-function trackedByGit(file, root) {
-  // gitEnv strips the whole GIT_* family and sets a ceiling: git may look at the project root, never above its parent.
-  try {
-    const r = spawnSync('git', ['ls-files', '--error-unmatch', '--', path.basename(file)], { cwd: path.dirname(file), env: gitEnv(path.dirname(root)), encoding: 'utf8', timeout: TRACKED_PROBE_TIMEOUT_MS });
-    return trackedState(r);
-  } catch {
-    return 'unknown';
-  }
-}
-
 // BB-533 (29mh, the form of CoalFace 3552d9f): the legacy file is moved aside, never removed. Called after the new home is
 // written. ONE rename is the only call that touches the legacy name; the backup is then read back and compared with the text
 // the seeding read took (`snapshot`, before the BOM strip; null when that read did not take the file in full). A failed
@@ -83,7 +65,6 @@ function moveLegacyAside(legacy, writePath, root, snapshot) {
     console.error(`Warning: the legacy config ${legacy} is a link, not a file; it was kept. The new config at ${writePath} is written. Remove the link by hand once it is no longer needed.`);
     return;
   }
-  const tracked = trackedByGit(legacy, root);
   let replaced = false;
   try { fs.lstatSync(bak); replaced = true; } catch { /* no earlier backup */ }
   // 29np (BB-533, main's ruling 6): the mode is read BEFORE the rename, since the legacy name is gone after it. The room's one write-bit
@@ -113,9 +94,8 @@ function moveLegacyAside(legacy, writePath, root, snapshot) {
     return;
   }
   console.log(`Migrated the project config to ${writePath}; the old file is kept as ${bak}${wasReadOnly ? ', read-only as it was' : ''} ${replaced ? '(replaced an earlier backup)' : '(no earlier backup)'}.`);
-  if (tracked === 'tracked') console.log(`${legacy} is tracked by git: commit its removal (git add -A -- ${legacy}). ${bak} is untracked and yours to keep or delete.`);
-  // 31a U2: git did not answer, so the tracked line cannot be printed either way. Say so; the migration itself is unaffected.
-  if (tracked === 'unknown') console.error(`Warning: git did not answer within ${TRACKED_PROBE_TIMEOUT_MS / 1000} s, so it is not known whether ${legacy} is tracked by git. If it is, commit its removal (git add -A -- ${legacy}).`);
+  // T-168 (65s1): the tracked question is no longer asked of git here. The line below is printed for every successful migration.
+  console.log(`If git tracks ${legacy}, commit its removal (git add -A -- ${legacy}). ${bak} is yours to keep or delete.`);
 }
 
 // T-74 (29qx): a write target must be absent or a plain file. readOnlyRefusal (repo-fs.mjs) knows only the write bit, so it passed a folder or a
@@ -274,7 +254,14 @@ function main() {
   // after the move. Taken before the BOM strip, so the compare is like with like.
   // 29mo (T-69): only "no file" (ENOENT) is an empty config. A file that EXISTS and cannot be read is a refusal here, before anything is
   // written: the run names the file and the code and exits 1, and the file, the new home and any .bak are left as they were.
-  const readOut = readRepoFileOutcome(readPath, readRoot, MAX_CONFIG_BYTES);
+  // T-169 (65s1): the live, the legacy and the --global file are all read here, and a file that is not valid UTF-8 is refused before any text is
+  // made of it, so nothing is rewritten from a lossy copy.
+  const readOut = readRepoFileOutcome(readPath, readRoot, MAX_CONFIG_BYTES, { requireUtf8: true });
+  if (readOut.status === 'refused' && readOut.code === 'ENOTUTF8') {
+    console.error(`FAIL ${readPath}: is not valid UTF-8; nothing was written -- save the file as UTF-8 and run again`);
+    process.exitCode = 1;
+    return;
+  }
   if (readOut.status === 'refused') {
     // An over-bound file keeps its own wording: it is a file the run does not read, so it is not moved or changed (the legacy move named it so before 29mo).
     const advice = readOut.code === 'ECONFIGTOOLARGE' ? `the file is over the ${MAX_CONFIG_BYTES}-byte read bound, so it was not moved or changed`
