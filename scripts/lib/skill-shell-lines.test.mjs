@@ -10,7 +10,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { CONFIG_SCHEMA } from './config-schema.mjs';
 
@@ -220,4 +222,85 @@ test('every path placeholder on a shipped command line is double-quoted', () => 
     for (const hit of unquotedPathSlots(fs.readFileSync(f, 'utf8'))) bad.push(path.relative(ROOT, f) + ':' + hit.line + ' ' + hit.slot);
   }
   assert.deepEqual(bad, []);
+});
+
+// Printed command lines: every line the BUILT plugin prints that starts a script names it by the running copy's
+// own full path. The finder reads text only; it never runs the code it reads.
+const BUILT_ROOT = path.join(ROOT, 'plugin');
+const BUILT_EXTS = new Set(['.mjs', '.cjs', '.js', '.json', '.ps1', '.sh']);
+const NAMED_SCRIPT = /\bnode\s+["'\\]*(?!\$\{)([^\s"'`$]*\.(?:mjs|cjs|js))\b/g;
+const ABSOLUTE_PATH = /^(?:[A-Za-z]:[\\/]|\/)/;
+
+function listBuiltFiles(dir, out = []) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) listBuiltFiles(full, out);
+    else if (BUILT_EXTS.has(path.extname(entry.name))) out.push(full);
+  }
+  return out;
+}
+
+// The relative script names a text prints on its command lines. A full path is not a relative name.
+function relativeNamedScripts(text) {
+  const names = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (/^\s*(\/\/|\*|#)/.test(line)) continue;
+    for (const m of line.matchAll(NAMED_SCRIPT)) {
+      if (!ABSOLUTE_PATH.test(m[1])) names.push(m[1]);
+    }
+  }
+  return names;
+}
+
+test('every command line the built plugin prints names its script by a full path', () => {
+  // Controls: the finder finds a relative name in a usage line and in a hint, and none in the full-path form.
+  assert.deepEqual(relativeNamedScripts("console.error('usage: node md-checks.mjs [--json]');"), ['md-checks.mjs']);
+  assert.deepEqual(relativeNamedScripts("  try: node translation-pairs.mjs --root=x"), ['translation-pairs.mjs']);
+  assert.deepEqual(relativeNamedScripts("console.error(`usage: node \"C:/x/md-checks.mjs\" [--json]`);"), []);
+  // One line is the host's own.
+  const hits = [];
+  for (const file of listBuiltFiles(BUILT_ROOT)) {
+    const rel = path.relative(ROOT, file).split(path.sep).join('/');
+    for (const name of relativeNamedScripts(fs.readFileSync(file, 'utf8'))) hits.push(`${rel}: ${name}`);
+  }
+  assert.deepEqual(hits.sort(), ['plugin/hooks.json: hooks/ag-conductor.js']);
+});
+
+test('each built script that takes arguments prints its commands in the form they can be copied', async (t) => {
+  const sb = fs.mkdtempSync(path.join(os.tmpdir(), 'u1-shell-lines-'));
+  t.after(() => fs.rmSync(sb, { recursive: true, force: true }));
+  const home = path.join(sb, 'home');
+  const proj = path.join(home, 'proj');
+  fs.mkdirSync(proj, { recursive: true });
+  const env = {
+    PATH: process.env.PATH,
+    SYSTEMROOT: process.env.SYSTEMROOT,
+    HOME: home,
+    USERPROFILE: home,
+    TEMP: home,
+    TMP: home,
+    TMPDIR: home,
+    NODE_OPTIONS: '--max-old-space-size=2048',
+  };
+  const scripts = listBuiltFiles(BUILT_ROOT).filter((f) => /\.(mjs|cjs|js)$/.test(f) && fs.readFileSync(f, 'utf8').includes('process.argv'));
+  const printedBy = new Set();
+  const offenders = [];
+  for (const file of scripts) {
+    const real = fs.realpathSync.native(file);
+    for (const args of [[], ['--help'], ['--no-such-flag'], ['--list', '--root=x']]) {
+      const run = spawnSync(process.execPath, [file, ...args], { cwd: proj, env, input: '', timeout: 20000, maxBuffer: 1 << 22, encoding: 'utf8' });
+      assert.equal(run.error, undefined);
+      assert.equal(run.signal, null);
+      const out = `${run.stdout || ''}\n${run.stderr || ''}`;
+      for (const line of out.split(/\r?\n/)) {
+        if (!/\bnode /.test(line)) continue;
+        printedBy.add(real);
+        const m = line.match(/\bnode "([^"]+)"/);
+        const same = m && fs.realpathSync.native(m[1]) === real;
+        if (!same) offenders.push(`${path.relative(ROOT, file).split(path.sep).join('/')} ${args.join(' ')}: ${line.trim()}`);
+      }
+    }
+  }
+  assert.ok(printedBy.size >= 7, `scripts that printed a command line: ${printedBy.size}`);
+  assert.deepEqual([...new Set(offenders)], []);
 });

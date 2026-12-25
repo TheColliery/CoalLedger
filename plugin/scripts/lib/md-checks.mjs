@@ -98,7 +98,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseMarkdown, walk, textContent, makeSlugger, githubSlug, MAX_CONTAINER_DEPTH } from './md-ast.mjs';
-import { readRepoFileBounded, repoEntryKind, docReadRoot, readRunList, runListLine, listPathCli, MAX_DOC_BYTES as IO_CEILING_BYTES } from './repo-fs.mjs';
+import { readRepoFileBounded, repoEntryKind, docReadRoot, readRunList, runListLine, listPathCli, selfCommand, MAX_DOC_BYTES as IO_CEILING_BYTES } from './repo-fs.mjs';
 
 const SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 // A real anchor id/name only — the negative lookbehind for a word-char or hyphen
@@ -480,7 +480,7 @@ if (isMainModule(import.meta.url) && !listPathCli()) {
     console.error('usage: --list and --root=<dir> are two ways to give the root; use one');
     process.exitCode = 2;
   } else if (!files.length && !(listed && runList === null)) {
-    console.error('usage: node md-checks.mjs [--json] [--list | --root=<dir> <file.md> [more.md ...]]');
+    console.error(`usage: ${selfCommand(import.meta.url)} [--json] [--list | --root=<dir> <file.md> [more.md ...]]`);
     process.exitCode = 1;
   }
   // Under --json, stdout is the array alone; the run list line is a diagnostic, so it goes to stderr.

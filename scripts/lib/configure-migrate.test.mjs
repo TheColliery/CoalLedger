@@ -277,7 +277,7 @@ test('a git-tracked legacy file gets the tracked line: commit its removal; the b
   assert.equal(r.error, undefined, `the child did not run: ${r.error && r.error.message}`);
   assert.equal(r.status, 0, `configure exited ${r.status}:\n${r.stdout}\n${r.stderr}`);
   // T-168 (65s1): configure asks git nothing now; the commit line is printed after every successful migration, in the form it states.
-  assert.ok(lines(r).includes(`If git tracks ${sb.legacy}, commit its removal (git add -A -- ${sb.legacy}). ${sb.bak} is yours to keep or delete.`), `the commit line is not as the form states:\n${r.stdout}\n${r.stderr}`);
+  assert.ok(lines(r).includes(`If git tracks ${sb.legacy}, commit its removal: in the project folder, git add -A -- ${path.relative(sb.proj, sb.legacy).split(path.sep).join('/')}. ${sb.bak} is yours to keep or delete.`), `the commit line is not as the form states:\n${r.stdout}\n${r.stderr}`);
 });
 
 // 29np (BB-533, main's ruling 6 on card c195): a read-only legacy file is still moved to <legacy>.bak, and the one success
@@ -349,7 +349,7 @@ for (const shape of ['root', 'nested']) {
     const out = r.stdout.split(/\r?\n/);
     const i = out.findIndex((l) => l.startsWith('Migrated the project config to'));
     assert.ok(i >= 0, r.stdout);
-    const commit = `If git tracks ${legacy}, commit its removal (git add -A -- ${legacy}). ${legacy}.bak is yours to keep or delete.`;
+    const commit = `If git tracks ${legacy}, commit its removal: in the project folder, git add -A -- ${path.relative(sb.proj, legacy).split(path.sep).join('/')}. ${legacy}.bak is yours to keep or delete.`;
     assert.equal(out[i + 1], commit, r.stdout);
     assert.equal(out.filter((l) => l === commit).length, 1, r.stdout);
   });

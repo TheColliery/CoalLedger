@@ -131,7 +131,7 @@ test('configure.mjs with a git that never answers still migrates and prints the 
   const r = spawnSync(process.execPath, [CONFIGURE, '--updateMode', 'off'], { cwd: proj, env, encoding: 'utf8', timeout: 120000 });
   assert.equal(r.status, 0, `configure exited ${r.status}:\n${r.stdout}\n${r.stderr}`);
   assert.equal(r.stderr.includes('did not answer within'), false, r.stderr);
-  const commitLines = r.stdout.split('\n').filter((l) => /^If git tracks .+, commit its removal \(git add -A -- .+\)\. .+ is yours to keep or delete\.$/.test(l));
+  const commitLines = r.stdout.split('\n').filter((l) => /^If git tracks .+, commit its removal: in the project folder, git add -A -- .+\. .+ is yours to keep or delete\.$/.test(l));
   assert.equal(commitLines.length, 1, r.stdout);
   assert.equal(fs.existsSync(`${legacy}.bak`), true, 'the migration still ran: the legacy file is kept as its backup');
 });

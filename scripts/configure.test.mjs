@@ -204,6 +204,30 @@ test('configure: a STRING top-level config is refused the same way (the class is
   } finally { clean(home, proj); }
 });
 
+// The usage line and the examples are printed so a user can copy them: each names this CLI by its full path.
+test('configure: the usage line and the examples can be copied as printed', () => {
+  const cliFwd = CLI.split(path.sep).join('/');
+  const runs = [['--help'], [], ['--updateMod', 'off']];
+  for (const args of runs) {
+    const sb = sandbox();
+    try {
+      const r = run(args, sb);
+      const text = `${r.stdout}\n${r.stderr}`;
+      const all = text.split(/\r?\n/);
+      assert.equal(all.some((l) => l.includes('node scripts/')), false, `a line names the CLI by a relative path (${JSON.stringify(args)}):\n${text}`);
+      const usage = all.filter((l) => l.startsWith('Usage:'));
+      assert.equal(usage.length, 1, `one Usage line (${JSON.stringify(args)}):\n${text}`);
+      const examples = all.filter((l) => /^  node /.test(l));
+      assert.equal(examples.length, 3, `three example lines (${JSON.stringify(args)}):\n${text}`);
+      const quoted = `node "${cliFwd}"`;
+      for (const l of [usage[0], ...examples]) assert.ok(l.includes(quoted), `not the full path: ${l}`);
+      const first = examples[0].match(/^  node "([^"]+)"/);
+      assert.ok(first, `the first example has no quoted path: ${examples[0]}`);
+      assert.equal(fs.realpathSync.native(first[1]), fs.realpathSync.native(CLI), `the first example names another file: ${first[1]}`);
+    } finally { clean(sb.home, sb.proj); }
+  }
+});
+
 // Row 8: the --global help line printed a FIXED `~/.claude/.coalledger.json`
 // while `globalConfigPath()` honours CLAUDE_CONFIG_DIR -- so a user with that
 // variable set was told the wrong destination by the tool that writes it.

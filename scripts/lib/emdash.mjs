@@ -87,7 +87,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readRepoFileBounded, docReadRoot, docReadError, readRunList, runListLine, listPathCli, MAX_DOC_BYTES } from './repo-fs.mjs';
+import { readRepoFileBounded, docReadRoot, docReadError, readRunList, runListLine, listPathCli, selfCommand, MAX_DOC_BYTES } from './repo-fs.mjs';
 import { loadMergedConfig } from './config-load.mjs';
 import { clampedRead } from './config-schema.mjs';
 
@@ -374,7 +374,7 @@ function isMainModule(url) {
 // measured. That covers an unknown flag, and no file with no --list. --selftest alone scans nothing, so it prints no TOTAL.
 // When the rule is off (the config's emDash, or --mode=off) the run prints ONE OFF line on STDOUT and exits 0: off is the
 // user's own setting and the factory default, not an error, and it measures nothing.
-const USAGE = 'usage: node emdash.mjs [--selftest] [--mode=unspaced|spaced|off] [--root=<dir>] (<file...> | --list)';
+const USAGE = `usage: ${selfCommand(import.meta.url)} [--selftest] [--mode=unspaced|spaced|off] [--root=<dir>] (<file...> | --list)`;
 function refuse(why) { console.error(why + '\n' + USAGE); process.exitCode = 2; }
 function runSelftest() {
   const fails = selfTest();
