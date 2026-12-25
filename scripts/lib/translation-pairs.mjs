@@ -54,7 +54,7 @@ function insideRoot(p, root) {
 }
 
 // The git executable, found on PATH by an absolute entry only. A candidate inside the project (the candidate's own
-// path or its real path, against the root as given and the root's real path) is never used. Null when nothing usable is found, and git is never started by a bare name.
+// path or its real path, against the root as given and the root's real path) is never used. Null when nothing usable is found.
 export function findGit(root, env = process.env) {
   const rootGiven = path.resolve(root);
   let rootReal;

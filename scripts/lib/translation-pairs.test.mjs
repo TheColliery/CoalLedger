@@ -363,7 +363,7 @@ const START_RECORDER = [
   "",
 ].join('\n');
 
-test('every program the check starts is an absolute path outside the project, with a working folder outside it', (t) => {
+test('the programs the check starts', (t) => {
   const { d } = olderCounterpart(t);
   const rec = fixture(t);
   const tmp = fixture(t);

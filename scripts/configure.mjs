@@ -95,7 +95,7 @@ function moveLegacyAside(legacy, writePath, root, snapshot) {
   }
   console.log(`Migrated the project config to ${writePath}; the old file is kept as ${bak}${wasReadOnly ? ', read-only as it was' : ''} ${replaced ? '(replaced an earlier backup)' : '(no earlier backup)'}.`);
   // T-168 (65s1): the tracked question is no longer asked of git here. The line below is printed for every successful migration.
-  console.log(`If git tracks ${legacy}, commit its removal (git add -A -- ${legacy}). ${bak} is yours to keep or delete.`);
+  console.log(`If git tracks ${legacy}, commit its removal: in the project folder, git add -A -- ${path.relative(root, legacy).split(path.sep).join('/')}. ${bak} is yours to keep or delete.`);
 }
 
 // T-74 (29qx): a write target must be absent or a plain file. readOnlyRefusal (repo-fs.mjs) knows only the write bit, so it passed a folder or a
@@ -108,10 +108,12 @@ function targetRefusal(target) {
   return readOnlyRefusal(target);
 }
 
+const SELF = `node "${fileURLToPath(import.meta.url).split(path.sep).join('/')}"`;
+
 function printHelp() {
   const lines = [
     'CoalLedger Configurator Utility',
-    'Usage: node scripts/configure.mjs [options]',
+    `Usage: ${SELF} [options]`,
     '',
     'Options:',
   ];
@@ -128,9 +130,9 @@ function printHelp() {
   lines.push(`  ${'--help, -h'.padEnd(48)} Show this help message`);
   lines.push('');
   lines.push('Examples:');
-  lines.push('  node scripts/configure.mjs --language th --severityFloor high');
-  lines.push('  node scripts/configure.mjs --disabledCanaries doc-leak,doc-rot');
-  lines.push('  node scripts/configure.mjs --global --updateMode auto');
+  lines.push(`  ${SELF} --language th --severityFloor high`);
+  lines.push(`  ${SELF} --disabledCanaries doc-leak,doc-rot`);
+  lines.push(`  ${SELF} --global --updateMode auto`);
   console.log(lines.join('\n'));
 }
 
