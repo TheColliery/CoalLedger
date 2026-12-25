@@ -112,7 +112,9 @@ test('verify.mjs whose git answers ls-files and stalls on check-ignore ends in a
   assert.match(r.stdout, new RegExp(`^ {2}FAIL git check-ignore --stdin timed out or was killed`, 'm'), r.stdout);
 });
 
-test('configure.mjs with a git that never answers warns that tracking is unknown, and still migrates', (t) => {
+// T-168 (65s1): configure.mjs no longer asks git whether the legacy file is tracked. It prints the commit line after a migration, and the
+// fake git that never answers is never consulted: the migration still runs, the line is printed once, and no git warning is printed.
+test('configure.mjs with a git that never answers still migrates and prints the commit line once, asking git nothing', (t) => {
   if (!canRunFakeGit(t)) { t.skip('cannot run a fake git here (capability probe): the end-to-end leg needs an extensionless POSIX script named git'); return; }
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'git-timeout-cfg-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -128,6 +130,8 @@ test('configure.mjs with a git that never answers warns that tracking is unknown
   for (const k of Object.keys(env)) if (k.startsWith('GIT_') || k.startsWith('CLAUDE_')) delete env[k];
   const r = spawnSync(process.execPath, [CONFIGURE, '--updateMode', 'off'], { cwd: proj, env, encoding: 'utf8', timeout: 120000 });
   assert.equal(r.status, 0, `configure exited ${r.status}:\n${r.stdout}\n${r.stderr}`);
-  assert.match(r.stderr, /Warning: git did not answer within 10 s, so it is not known whether .+ is tracked by git/, r.stderr);
+  assert.equal(r.stderr.includes('did not answer within'), false, r.stderr);
+  const commitLines = r.stdout.split('\n').filter((l) => /^If git tracks .+, commit its removal \(git add -A -- .+\)\. .+ is yours to keep or delete\.$/.test(l));
+  assert.equal(commitLines.length, 1, r.stdout);
   assert.equal(fs.existsSync(`${legacy}.bak`), true, 'the migration still ran: the legacy file is kept as its backup');
 });

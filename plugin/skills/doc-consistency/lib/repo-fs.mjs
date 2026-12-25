@@ -26,6 +26,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { isUtf8 } from 'node:buffer';
 
 // Step 2 of the mirror sheet, re-measured HERE: the largest JSONC config this room
 // ships or documents is its own `.coalledger.json` template (a few KB); 1 MiB gives
@@ -207,7 +208,9 @@ const REPO_READ_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0);
 // the handle, compared with (3): a mismatch closes the handle and refuses (ECHANGED, phase 'read'), fail closed. The compare is skipped only
 // where a volume reports ino 0 (no inode tells two files apart): then the name judgement stands, as it did before 29nd (the choice, stated).
 // The read, the bound, the short-read check and the identity all come from that one handle, and every exit path closes it.
-export function readRepoFileOutcome(file, root, maxBytes) {
+// 65s1 (T-169): `requireUtf8` refuses bytes that are not valid UTF-8 (code ENOTUTF8, phase 'read') BEFORE any text is made of them, so a
+// caller never reads a lossy replacement-character copy of a file it is about to rewrite. Only configure.mjs asks for it.
+export function readRepoFileOutcome(file, root, maxBytes, { requireUtf8 = false } = {}) {
   if (root != null) {
     const chain = walkFolderChain(file, root);
     if (chain === 'absent') return { status: 'absent' };
@@ -247,7 +250,7 @@ export function readRepoFileOutcome(file, root, maxBytes) {
     return refusedRead(file, e.code, 'read');
   }
   let out;
-  try { out = readHandle(fd, file, expected, maxBytes); }
+  try { out = readHandle(fd, file, expected, maxBytes, requireUtf8); }
   catch (e) { out = refusedRead(file, e.code || 'EREAD', 'read'); }
   try { fs.closeSync(fd); }
   catch (e) { if (out.status === 'ok') return refusedRead(file, e.code || 'ECLOSE', 'read'); } // a close that fails after a good read is a refusal, never a success
@@ -271,7 +274,7 @@ function walkFolderChain(p, root) {
 }
 
 // The read through one handle: its own kind and identity are compared with the expected identity of the target. A mismatch refuses.
-function readHandle(fd, file, expected, maxBytes) {
+function readHandle(fd, file, expected, maxBytes, requireUtf8 = false) {
   const fst = fs.fstatSync(fd, { bigint: true });
   if (fst.isDirectory()) return refusedRead(file, 'EISDIR', 'read');
   if (!fst.isFile()) return refusedRead(file, 'ENOTFILE', 'read');
@@ -291,6 +294,7 @@ function readHandle(fd, file, expected, maxBytes) {
   }
   // R12 bounce 1 F2 (kept): a short read is refused, never returned as a truncated prefix.
   if (readSoFar !== size) return refusedRead(file, 'EIO', 'read');
+  if (requireUtf8 && !isUtf8(buf.subarray(0, readSoFar))) return refusedRead(file, 'ENOTUTF8', 'read');
   return { status: 'ok', text: buf.slice(0, readSoFar).toString('utf8'), identity: { dev: fst.dev, ino: fst.ino, size: fst.size, mtimeMs: fst.mtimeMs } };
 }
 

@@ -110,3 +110,48 @@ test('T-70 a read-only migration backup is refused before the new home is writte
   assert.equal(fs.readFileSync(bak, 'utf8'), OLD, 'the read-only migration backup was replaced');
   assert.equal(modeOf(bak), READ_ONLY, 'the read-only migration backup lost its mode');
 });
+
+// 65s1-code3: a settings file that is not valid UTF-8 is refused by name, before anything is made of its text.
+const NOT_UTF8 = Buffer.concat([Buffer.from('{ "language": "en", "note": "'), Buffer.from([0xe9]), Buffer.from('" }\n')]);
+const THAI = String.fromCodePoint(0x0e44, 0x0e17, 0x0e22);
+
+function runWith(sb, extra = []) {
+  const env = { ...process.env, HOME: sb.home, USERPROFILE: sb.home, TEMP: sb.home, TMP: sb.home, TMPDIR: sb.home, NODE_OPTIONS: '--max-old-space-size=2048' };
+  for (const k of Object.keys(env)) if (k.startsWith('GIT_') || k.startsWith('CLAUDE_')) delete env[k];
+  return spawnSync(process.execPath, [CLI, ...extra, '--updateMode', 'off'], { cwd: sb.proj, env, encoding: 'utf8', timeout: 60000 });
+}
+
+const listing = (dir) => fs.readdirSync(dir, { recursive: true }).map(String).sort();
+
+for (const [label, target, args] of [
+  ['live', (sb) => sb.project, []],
+  ['legacy', (sb) => sb.legacy, []],
+  ['--global', (sb) => path.join(sb.home, '.claude', '.coalledger.json'), ['--global']],
+]) {
+  test(`a settings file that is not valid UTF-8 is refused by name: nothing is rewritten, moved or backed up (${label})`, (t) => {
+    const sb = sandbox(t);
+    const file = target(sb);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, NOT_UTF8);
+    const before = listing(sb.root);
+    const r = runWith(sb, args);
+    assert.equal(r.status, 1, `${r.stdout}\n${r.stderr}`);
+    const want = `FAIL ${file}: is not valid UTF-8; nothing was written -- save the file as UTF-8 and run again`;
+    assert.ok(`${r.stdout}\n${r.stderr}`.split(/\r?\n/).includes(want), `${r.stdout}\n${r.stderr}`);
+    assert.ok(fs.readFileSync(file).equals(NOT_UTF8), 'the file bytes changed');
+    assert.deepEqual(listing(sb.root), before);
+  });
+}
+
+for (const [label, bytes] of [
+  ['valid Thai text', Buffer.from(`{ "language": "th", "note": "${THAI}" }\n`, 'utf8')],
+  ['a byte order mark', Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('{ "language": "th" }\n')])],
+]) {
+  test(`control: ${label} is read and updated`, (t) => {
+    const sb = sandbox(t);
+    fs.writeFileSync(sb.project, bytes);
+    const r = runWith(sb);
+    assert.equal(r.status, 0, `${r.stdout}\n${r.stderr}`);
+    assert.match(fs.readFileSync(sb.project, 'utf8'), /"updateMode": "off"/);
+  });
+}

@@ -597,7 +597,7 @@ export function checkConfigKeys({
 // Also excludes platform-configs/.coalledger.json itself, which IS the
 // config file, not prose about reading one.
 export const READ_PATH_EXCEPTIONS = {
-  'commands/update.md:updateMode': 'the hand-edit-with-no-checkout fallback EDITS the file directly (node scripts/configure.mjs, or a manual edit) -- a write target, never a read instruction',
+  'commands/update.md:updateMode': 'the fallback EDITS the global file directly with the edit tool (or a checkout configure script, by its full path) -- a write target, never a read instruction',
   'commands/update.md:updateCheckDays': 'same line as updateMode, same reason -- the hand-edit fallback names both keys together',
 };
 
