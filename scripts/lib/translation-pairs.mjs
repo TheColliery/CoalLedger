@@ -17,7 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { repoEntryKind, readRunList, runListLine, listPathCli, readRepoFileOutcome, MAX_DOC_BYTES } from './repo-fs.mjs';
+import { repoEntryKind, readRunList, runListLine, listPathCli, readRepoFileOutcome, selfCommand, MAX_DOC_BYTES } from './repo-fs.mjs';
 import { gitEnv } from './git-env.mjs';
 import { loadMergedConfig } from './config-load.mjs';
 import { clampedRead } from './config-schema.mjs';
@@ -267,7 +267,7 @@ if (isMainModule(import.meta.url) && !listPathCli()) {
   } else if (listed && runList === null) {
     // the refusal is printed and the exit code is 2
   } else if (!listed && (!rootArg || rootArg.length === '--root='.length)) {
-    console.error('usage: node translation-pairs.mjs (--list | --root=<project root>) [--json] [--pair=<source=counterpart> ...]');
+    console.error(`usage: ${selfCommand(import.meta.url)} (--list | --root=<project root>) [--json] [--pair=<source=counterpart> ...]`);
     process.exitCode = 2;
   } else {
     const root = path.resolve(listed ? runList.root : rootArg.slice('--root='.length)); // used literally, never realpathed (the 29w class)

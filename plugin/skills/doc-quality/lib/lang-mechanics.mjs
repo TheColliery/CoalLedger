@@ -80,7 +80,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readRepoFileBounded, docReadRoot, docReadError, readRunList, runListLine, listPathCli, MAX_DOC_BYTES } from './repo-fs.mjs';
+import { readRepoFileBounded, docReadRoot, docReadError, readRunList, runListLine, listPathCli, selfCommand, MAX_DOC_BYTES } from './repo-fs.mjs';
 
 // ---------------------------------------------------------------------------
 // Script ranges (CWK-101-DESIGN §2) -- detection by CODEPOINT, never by a
@@ -488,7 +488,7 @@ if (isMainModule(import.meta.url) && !listPathCli()) {
   } else if (listed && runList === null) {
     // the refusal is printed and the exit code is 2
   } else if (!files.length) {
-    console.error('usage: node lang-mechanics.mjs [--plain] [--json] [--script en|zh|ja|ko] [--list | --root=<dir>] <file.md> [more.md ...]');
+    console.error(`usage: ${selfCommand(import.meta.url)} [--plain] [--json] [--script en|zh|ja|ko] [--list | --root=<dir>] <file.md> [more.md ...]`);
     process.exitCode = 1;
   } else {
     // Under --json, stdout is the array alone; the run list line is a diagnostic, so it goes to stderr.

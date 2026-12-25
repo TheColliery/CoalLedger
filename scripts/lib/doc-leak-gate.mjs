@@ -9,11 +9,11 @@
 // cascade that rides beside this file in the skill copy.
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { readRunList, runListLine, listPathCli } from './repo-fs.mjs';
+import { readRunList, runListLine, listPathCli, selfCommand } from './repo-fs.mjs';
 import { loadMergedConfig } from './config-load.mjs';
 import { clampedRead } from './config-schema.mjs';
 
-const USAGE = 'usage: node doc-leak-gate.mjs (--list-path | --list [--json] | --help)';
+const USAGE = `usage: ${selfCommand(import.meta.url)} (--list-path | --list [--json] | --help)`;
 const KNOWN = new Set(['--list', '--json', '--help']);
 
 // Both values pass through the schema's own validity rule (clampedRead). The consent clamp for docLeak already ran inside

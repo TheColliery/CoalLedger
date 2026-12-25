@@ -11,7 +11,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { repoEntryKind, readRepoFileBounded, readRepoFileWithIdentity, readRunList, runListLine, listPathCli, MAX_DOC_BYTES } from './repo-fs.mjs';
+import { repoEntryKind, readRepoFileBounded, readRepoFileWithIdentity, readRunList, runListLine, listPathCli, selfCommand, MAX_DOC_BYTES } from './repo-fs.mjs';
 
 // The criterion ids the engine can emit; the test checks each one against the CoalGob checklist's headings.
 export const CRITERIA = ['license_location', 'contribution', 'vulnerability_report_process', 'release_notes'];
@@ -229,7 +229,7 @@ if (isMainModule(import.meta.url) && !listPathCli()) {
   } else if (listed && runList === null) {
     // the refusal is printed and the exit code is 2
   } else if (!listed && (!rootArg || rootArg.length === '--root='.length)) {
-    console.error('usage: node repo-standard.mjs (--list | --root=<project root>) [--json] [--now=<ISO>]');
+    console.error(`usage: ${selfCommand(import.meta.url)} (--list | --root=<project root>) [--json] [--now=<ISO>]`);
     process.exitCode = 2;
   } else if (Number.isNaN(nowMs)) {
     console.error(`usage: --now must be an ISO date (got ${JSON.stringify(nowArg)})`);

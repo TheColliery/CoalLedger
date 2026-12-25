@@ -27,6 +27,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isUtf8 } from 'node:buffer';
+import { fileURLToPath } from 'node:url';
 
 // Step 2 of the mirror sheet, re-measured HERE: the largest JSONC config this room
 // ships or documents is its own `.coalledger.json` template (a few KB); 1 MiB gives
@@ -37,6 +38,11 @@ import { isUtf8 } from 'node:buffer';
 // `git ls-files '*.md' | xargs wc -c | sort -rn | head -3` from the repo root (the first row is the total).
 export const MAX_CONFIG_BYTES = 1024 * 1024; // 1 MiB
 export const MAX_DOC_BYTES = 4 * 1024 * 1024; // 4 MiB
+
+// The command a usage line prints for the running copy, with its own full path.
+export function selfCommand(url) {
+  return `node "${fileURLToPath(url).split(path.sep).join('/')}"`;
+}
 
 // Is `child` inside `root` (both already resolved)? `root == null` means "no
 // containment required" -- used for a user's OWN home files (the global config), which
