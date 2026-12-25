@@ -2,6 +2,14 @@
 
 All notable changes to CoalLedger are documented here. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning: [SemVer](https://semver.org/) (the version lives in `.claude-plugin/plugin.json`).
 
+## [0.17.0-beta.35] - 2026-12-26
+
+A security fix: update now, on every system
+
+### Security
+- This release addresses 2 security faults. Update now, on every system. We know of no use of them.
+- Update the installed plugin. If you also run a script from a clone of this repository, update the clone too.
+
 ## [0.17.0-beta.34] - 2026-12-26
 
 A security fix: update now, on every system
