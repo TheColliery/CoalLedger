@@ -106,13 +106,104 @@ const SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 // (which would let a genuinely-broken #link pass anchor-missing). HTML comments
 // are stripped before this runs (an id inside <!-- --> is never a live anchor).
 const HTML_ID_RE = /(?<![\w-])(?:id|name)\s*=\s*(?:"([^"]+)"|'([^']+)')/g;
-const HTML_COMMENT_RE = /<!--[\s\S]*?-->/g;
-// A SINGLE pass can leave a residual comment on overlapping/adjacent markers
-// (`<!--<!---->-->`), so strip to a FIXED POINT — repeat until nothing changes.
+// An HTML comment inside passthrough HTML is removed until none is left (a removal can join the characters around it into
+// a new opener), in time that grows with the text. Removed characters are unlinked from a list over the text, never copied.
+function linkCharacters(s) {
+  const next = new Int32Array(s.length + 1);
+  const prev = new Int32Array(s.length + 1);
+  for (let i = 0; i <= s.length; i++) {
+    next[i] = i + 1;
+    prev[i] = i - 1;
+  }
+  // head: the first linked character; limit: no closer starts at or after it
+  return { s, next, prev, gone: new Uint8Array(s.length + 1), head: 0, limit: s.length };
+}
+
+function readsAt(list, at, text) {
+  let i = at;
+  for (const c of text) {
+    if (i < 0 || i >= list.s.length || list.s[i] !== c) return false;
+    i = list.next[i];
+  }
+  return true;
+}
+
+// The last character of the first closer that begins at or after `from`, or -1.
+function closerEnd(list, from) {
+  let q = from;
+  while (q < list.limit && q < list.s.length) {
+    if (list.s[q] === '-' && readsAt(list, q, '-->')) return list.next[list.next[q]];
+    q = list.next[q];
+  }
+  return -1;
+}
+
+function unlink(list, first, last) {
+  const before = list.prev[first];
+  const after = list.next[last];
+  for (let c = first; c !== after; c = list.next[c]) list.gone[c] = 1;
+  if (before < 0) list.head = after;
+  else list.next[before] = after;
+  list.prev[after] = before;
+  return { before, after };
+}
+
+// One round: every candidate that still reads as an opener loses its comment. Returns the places left of each removal.
+function removeRound(list, candidates) {
+  const joins = [];
+  let after = -1;
+  for (const p of candidates) {
+    if (p < after || list.gone[p] || p >= list.limit || !readsAt(list, p, '<!--')) continue;
+    let start = p;
+    for (let k = 0; k < 4; k++) start = list.next[start];
+    const last = closerEnd(list, start);
+    if (last < 0) {
+      list.limit = Math.min(list.limit, start);
+      break;
+    }
+    const cut = unlink(list, p, last);
+    after = cut.after;
+    if (cut.before >= 0) joins.push(cut.before);
+  }
+  return joins;
+}
+
+// Only the openers that a removal has joined: they start at most 3 characters left of a noted place.
+function joinedCandidates(list, joins) {
+  const found = [];
+  for (const place of joins) {
+    const near = [];
+    let c = place;
+    for (let k = 0; k < 3 && c >= 0; k++) {
+      if (!list.gone[c]) near.push(c);
+      c = list.prev[c];
+    }
+    for (const p of near.reverse()) {
+      if (found.length === 0 || p > found[found.length - 1]) found.push(p);
+    }
+  }
+  return found;
+}
+
+function textOf(list) {
+  const parts = [];
+  let i = list.head;
+  while (i < list.s.length) {
+    let j = i;
+    while (list.next[j] === j + 1 && j + 1 < list.s.length) j++;
+    parts.push(list.s.slice(i, j + 1));
+    i = list.next[j];
+  }
+  return parts.join('');
+}
+
 function stripHtmlComments(s) {
-  let prev;
-  do { prev = s; s = s.replace(HTML_COMMENT_RE, ''); } while (s !== prev);
-  return s;
+  if (!s.includes('<!--') || !s.includes('-->')) return s;
+  const list = linkCharacters(s);
+  let candidates = [];
+  for (let i = s.indexOf('<!--'); i >= 0; i = s.indexOf('<!--', i + 1)) candidates.push(i);
+  while (candidates.length > 0) candidates = joinedCandidates(list, removeRound(list, candidates));
+  return textOf(list);
 }
 const BARE_URL_RE = /(?:https?:\/\/|www\.)[^\s<>"')\]]+/g;
 
@@ -150,9 +241,8 @@ export function collectAnchors(root) {
 // A structural health scan never needs to parse a megabyte-scale doc. The parser's
 // super-linear paths are fixed at the algorithm level (linear emphasis processing +
 // bounded inline-dest/backtick scans in md-ast.mjs); this cap is the BACKSTOP that
-// bounds absolute worst-case wall time (incl. the remaining native-scan paths like
-// reference-label/table) AND closes the transitive linked-file parses below. Real
-// READMEs/specs sit far under this.
+// bounds the work on ONE document (incl. the remaining native-scan paths like reference-label/table). It bounds one
+// document, not a run over linked ones. Real READMEs/specs sit far under this.
 const MAX_DOC_BYTES = 512 * 1024; // 512 KB
 
 // T-117 (32a): the nesting cap is enforced where the parser builds the nesting (md-ast.mjs,

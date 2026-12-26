@@ -525,3 +525,65 @@ test('an ATX heading\'s trailing spaces, tabs and closing hashes are not part of
   const heads = findAll(parseMarkdown('# foo   \n## bar\t\t##  \n### baz #\n'), 'heading');
   assert.deepStrictEqual(heads.map((h) => textContent(h)), ['foo', 'bar', 'baz']);
 });
+
+// Raw HTML: a count of pattern calls, never a clock; and what must stay parsed.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { collectAnchors as v1Anchors } from './md-checks.mjs';
+function v1Dir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'v1-ast-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+function v1Env(dir) {
+  return { PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT, HOME: dir, USERPROFILE: dir, TEMP: dir, TMP: dir, TMPDIR: dir, NODE_OPTIONS: '--max-old-space-size=2048' };
+}
+function v1Html(src) {
+  const out = [];
+  walk(parseMarkdown(src), (n) => { if (n.type === 'html') out.push(n.value); });
+  return out;
+}
+test('raw HTML in a document costs at most four pattern calls in each arm', (t) => {
+  const dir = v1Dir(t);
+  const child = path.join(dir, 'count.mjs');
+  fs.writeFileSync(child, "import { parseMarkdown, walk } from '" + new URL('./md-ast.mjs', import.meta.url).href + "';\n" +
+    "const origExec = RegExp.prototype.exec;\nlet calls = 0;\n" +
+    "RegExp.prototype.exec = function (s) { if (this.source.includes('CDATA')) calls++; return origExec.call(this, s); };\n" +
+    "const arms = ['<!--x ', '<?x ', '<!Ax ', '<![CDATA[x '];\nconst out = [];\n" +
+    "for (const unit of arms) {\n  calls = 0;\n  const ast = parseMarkdown('x ' + unit.repeat(2000) + (unit === '<!Ax ' ? '' : '>'));\n  let html = 0;\n  walk(ast, (n) => { if (n.type === 'html') html++; });\n  out.push([calls, html]);\n}\n" +
+    "process.stdout.write(JSON.stringify(out) + '\\n');\n");
+  const run = spawnSync(process.execPath, [child], { encoding: 'utf8', timeout: 60000, maxBuffer: 1 << 20, env: v1Env(dir), input: '' });
+  assert.equal(run.status, 0, run.stderr);
+  const counts = JSON.parse(run.stdout.trim());
+  for (const [calls, html] of counts) {
+    assert.ok(calls <= 4, 'pattern calls in one arm: ' + calls);
+    assert.equal(html, 0);
+  }
+});
+test('a comment, a processing instruction, a declaration and a CDATA with closers parse as raw HTML', () => {
+  assert.equal(v1Html('a <!-- c --> b <?p x?> c <!Ab> d <![CDATA[e]]> f').length, 4);
+});
+test('a closer-less opener of one arm leaves the comment after it parsed', () => {
+  assert.ok(v1Html('x <?unclosed a <!-- c --> b').some((v) => v.startsWith('<!--')));
+});
+test('a closer-less opener is plain text', () => {
+  assert.equal(v1Html('a <!-- b').length, 0);
+});
+test('an id inside a comment is no anchor, an id after one is', () => {
+  const anchors = v1Anchors(parseMarkdown('<!-- id="gone" -->\n\n<a id="kept"></a>\n'));
+  assert.ok(anchors.has('kept'));
+  assert.ok(!anchors.has('gone'));
+});
+test('a comment that closes at once inside another leaves no residue', () => {
+  const anchors = v1Anchors(parseMarkdown('<!--<!---->-->\n\n<a id="after"></a>\n'));
+  assert.ok(anchors.has('after'));
+});
+test('an id inside a comment nested twelve deep is no anchor', () => {
+  let inner = '<!---->';
+  for (let i = 0; i < 12; i++) inner = '<!-' + inner + '- id="deep" -->';
+  const anchors = v1Anchors(parseMarkdown('<div>\n' + inner + '\n\n<a id="after"></a>\n'));
+  assert.ok(anchors.has('after'));
+  assert.ok(!anchors.has('deep'));
+});

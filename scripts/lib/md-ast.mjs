@@ -884,6 +884,18 @@ export function parseMarkdown(src) {
 const AUTOLINK_URL_RE = /^<([A-Za-z][A-Za-z0-9+.-]{1,31}:[^<>\s]*)>/;
 const AUTOLINK_EMAIL_RE = /^<([A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>/;
 const INLINE_HTML_RE = /^<(?:\/?[A-Za-z][A-Za-z0-9-]*(?:\s+[A-Za-z_:][A-Za-z0-9_.:-]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*\s*\/?>|!--[\s\S]*?-->|\?[\s\S]*?\?>|![A-Za-z][^>]*>|!\[CDATA\[[\s\S]*?\]\]>)/;
+// Each raw-HTML opener with the closer it needs, longest opener first where one is a prefix of another.
+const RAW_HTML_OPENERS = [['<!--', '-->'], ['<![CDATA[', ']]>'], ['<?', '?>'], ['<!', '>']];
+// True when the closer stands ahead of the opener at `at`. Looked up forward once and remembered in `seen`.
+function hasCloserAhead(seen, s, [opener, closer], at) {
+  const from = at + opener.length;
+  let where = seen.get(opener);
+  if (where === undefined || (where !== -1 && where < from)) {
+    where = s.indexOf(closer, from);
+    seen.set(opener, where);
+  }
+  return where !== -1;
+}
 const UNI_WS = /\s/u;
 const UNI_PUNCT = /[\p{P}\p{S}]/u;
 
@@ -928,6 +940,7 @@ function parseInlines(raw, definitions, pt) {
   const delims = [];
   const brackets = [];
   const noBacktickCloser = new Set(); // backtick run-lengths proven to have no closer ahead
+  const closerAt = new Map(); // raw-HTML opener -> where its closer next stands (-1: none ahead)
   let buf = '';
   let bufV = 0;
   let i = 0;
@@ -1027,7 +1040,8 @@ function parseInlines(raw, definitions, pt) {
         bufV = i;
         continue;
       }
-      m = INLINE_HTML_RE.exec(rest);
+      const raw = RAW_HTML_OPENERS.find(([opener]) => s.startsWith(opener, i));
+      m = raw && !hasCloserAhead(closerAt, s, raw, i) ? null : INLINE_HTML_RE.exec(rest);
       if (m) {
         flush(i);
         nodes.push({ type: 'html', value: m[0], passthrough: true, _v0: i, _v1: i + m[0].length });

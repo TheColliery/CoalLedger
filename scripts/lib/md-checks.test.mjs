@@ -592,3 +592,37 @@ test('a CR inside a fence-like line does not open a fence, so 201 nested quote m
   const findings = checkDocument('```js\rx\n' + '> '.repeat(201) + 'x\n```\n');
   assert.strictEqual(findings.filter((f) => f.check === 'doc-too-nested').length, 1);
 });
+
+// Work bounded by the text's size: each raw-HTML shape at the size cap answers inside a child killed at 20 s.
+const V1_SIZE_CAP = 512 * 1024;
+const v1Rep = (unit, n) => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
+const v1Nest = (n) => {
+  const k = Math.floor((n - 13) / 7);
+  return '<div>' + String.fromCharCode(10) + '<!'.repeat(k) + '<!---->' + '---->'.repeat(k);
+};
+const V1_SHAPES = {
+  unclosed: (n) => v1Rep('<!--', n),
+  nested: v1Nest,
+  tail: (n) => '<!--a-->' + v1Rep('<!--', n - 8),
+  closed: (n) => v1Rep('<!--a--> ', n),
+};
+function v1Dir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'v1-md-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+function v1Env(dir) {
+  return { PATH: process.env.PATH, SYSTEMROOT: process.env.SYSTEMROOT, HOME: dir, USERPROFILE: dir, TEMP: dir, TMP: dir, TMPDIR: dir, NODE_OPTIONS: '--max-old-space-size=2048' };
+}
+test('a document at the size cap answers in each raw-HTML shape', (t) => {
+  const dir = v1Dir(t);
+  const child = path.join(dir, 'check.mjs');
+  fs.writeFileSync(child, "import fs from 'node:fs';\nimport { checkDocument } from '" + new URL('./md-checks.mjs', import.meta.url).href + "';\ncheckDocument(fs.readFileSync(process.argv[2], 'utf8'), {});\nprocess.stdout.write('answered\\n');\n");
+  for (const [name, make] of Object.entries(V1_SHAPES)) {
+    const file = path.join(dir, name + '.md');
+    fs.writeFileSync(file, make(V1_SIZE_CAP));
+    const run = spawnSync(process.execPath, [child, file], { encoding: 'utf8', timeout: 20000, maxBuffer: 1 << 20, env: v1Env(dir), input: '' });
+    assert.equal(run.signal, null, name + ' was killed at 20 s');
+    assert.equal(run.status, 0, name + ': ' + run.stderr);
+  }
+});
